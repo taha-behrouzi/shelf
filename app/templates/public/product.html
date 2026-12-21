@@ -1,1 +1,64 @@
-{% extends 'base.html' %}{% block title %}{{ product.title }} | {{ store.name }}{% endblock %}{% block content %}<section class="detail"><div>{% if product.images %}<img class="detail-img" src="/media/{{ product.images[0].storage_key }}" alt="{{ product.title }}">{% else %}<div class="placeholder detail-img">✿</div>{% endif %}</div><div><a class="eyebrow" href="/{{ store.slug }}">{{ store.name }}</a><h1>{{ product.title }}</h1><p class="muted">{{ product.description }}</p><h2 class="price">{{ '{:,}'.format(product.price_toman) }} تومان</h2><p>{% if product.is_available %}<span class="status">موجود</span>{% else %}<span class="status off">ناموجود</span>{% endif %}</p>{% if request.query_params.get('sent') %}<div class="success">درخواست شما ثبت شد. فروشنده از طریق اطلاعات تماس واردشده با شما ارتباط می‌گیرد.</div>{% endif %}<form class="panel" method="post" action="/{{ store.slug }}/p/{{ product.id }}/inquire"><h3>پرسش درباره محصول</h3><input type="hidden" name="csrf" value="{{ anon_csrf }}"><label>نام شما<input name="name" required maxlength="120"></label><label>شناسه اینستاگرام<input name="instagram" dir="auto" maxlength="60" placeholder="@username"></label><label>شماره تماس<input name="phone" dir="ltr" maxlength="20"></label><label>ایمیل (اختیاری)<input name="email" type="email" maxlength="254"></label><label>پیام شما<textarea name="message" required maxlength="2000" rows="4"></textarea></label><div class="hp"><label>Website<input name="website" tabindex="-1" autocomplete="off"></label></div><button class="btn">ثبت درخواست</button><small>این فرم سفارش قطعی یا پرداخت نیست؛ پیام برای فروشنده ثبت می‌شود.</small></form></div></section>{% endblock %}
+{% extends 'base.html' %}
+{% from '_icons.html' import icon %}
+{% block title %}{{ product.title }} | {{ store.name }}{% endblock %}
+{% block content %}
+<section class="detail-section">
+  <div class="detail-top">
+    <a class="back-link" href="/{{ store.slug }}">{{ icon('arrow-right') }}<span>{{ store.name }}</span></a>
+  </div>
+  <div class="detail">
+    <div class="product-gallery">
+      {% if product.images %}
+        <img class="detail-img" src="/media/{{ product.images[0].storage_key }}" alt="{{ product.title }}">
+        {% if product.images|length > 1 %}
+        <div class="thumbs">
+          {% for img in product.images[1:5] %}
+            <img src="/media/{{ img.storage_key }}" alt="{{ product.title }} - تصویر {{ loop.index + 1 }}" loading="lazy">
+          {% endfor %}
+        </div>
+        {% endif %}
+      {% else %}
+        <div class="placeholder detail-img">{{ icon('image') }}</div>
+      {% endif %}
+    </div>
+    <div class="product-info">
+      <span class="eyebrow">{{ icon('store') }} {{ store.name }}</span>
+      <h1>{{ product.title }}</h1>
+      <p class="product-desc">{{ product.description }}</p>
+      <div class="price-row">
+        <h2 class="price">{{ '{:,}'.format(product.price_toman) }} تومان</h2>
+        {% if product.is_available %}
+          <span class="status"><span class="status-dot"></span>موجود</span>
+        {% else %}
+          <span class="status off"><span class="status-dot"></span>ناموجود</span>
+        {% endif %}
+      </div>
+      {% if request.query_params.get('sent') %}
+      <div class="success" role="status">{{ icon('check') }}<span>درخواست شما ثبت شد. فروشنده از طریق اطلاعات تماس واردشده با شما ارتباط می‌گیرد.</span></div>
+      {% endif %}
+      <form class="inquiry-card" method="post" action="/{{ store.slug }}/p/{{ product.id }}/inquire">
+        <input type="hidden" name="csrf" value="{{ anon_csrf }}">
+        <div class="form-head">
+          <div class="form-icon">{{ icon('message') }}</div>
+          <div>
+            <h3>پرسش درباره محصول</h3>
+            <p class="muted">مشخصات و سؤال خود را بنویسید تا فروشنده با شما تماس بگیرد.</p>
+          </div>
+        </div>
+        <div class="form-grid">
+          <label class="field"><span>نام شما</span><input name="name" required maxlength="120"></label>
+          <label class="field"><span>شناسه اینستاگرام</span><input name="instagram" dir="auto" maxlength="60" placeholder="@username"></label>
+          <label class="field"><span>شماره تماس</span><input name="phone" dir="ltr" maxlength="20"></label>
+          <label class="field"><span>ایمیل (اختیاری)</span><input name="email" type="email" maxlength="254"></label>
+          <label class="field full"><span>پیام شما</span><textarea name="message" required maxlength="2000" rows="4"></textarea></label>
+        </div>
+        <div class="hp"><label>Website<input name="website" tabindex="-1" autocomplete="off"></label></div>
+        <div class="form-foot">
+          <button class="btn" type="submit">{{ icon('message') }}<span>ثبت درخواست</span>{{ icon('arrow-left') }}</button>
+          <small>این فرم سفارش قطعی یا پرداخت نیست؛ پیام برای فروشنده ثبت می‌شود.</small>
+        </div>
+      </form>
+    </div>
+  </div>
+</section>
+{% endblock %}

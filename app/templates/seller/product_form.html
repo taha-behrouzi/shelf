@@ -1,1 +1,28 @@
-{% extends 'base.html' %}{% block content %}<section class="auth wide"><h1>افزودن محصول</h1><form class="panel" method="post" enctype="multipart/form-data"><input type="hidden" name="csrf" value="{{ csrf }}"><label>نام محصول<input name="title" required maxlength="160"></label><label>توضیحات<textarea name="description" maxlength="5000" rows="4"></textarea></label><label>قیمت به تومان<input name="price_toman" type="number" min="1" required></label><label>دسته‌بندی<select name="category_id">{% for c in categories %}<option value="{{ c.id }}">{{ c.name_fa }}</option>{% endfor %}</select></label><label>کد محصول (اختیاری)<input name="sku" maxlength="64"></label><label>تصاویر (۱ تا ۵ تصویر، حداکثر ۲ مگابایت برای هرکدام)<input name="images" type="file" accept="image/jpeg,image/png,image/webp" multiple required></label><label class="check"><input type="checkbox" name="is_available" value="true" checked> محصول موجود است</label><button class="btn">ذخیره محصول</button></form></section>{% endblock %}
+{% extends 'base.html' %}
+{% from '_icons.html' import icon %}
+{% block content %}
+<section class="section form-section">
+  <div class="form-header">
+    <a class="back-link" href="/seller/products">{{ icon('arrow-right') }}<span>بازگشت به محصولات</span></a>
+    <span class="eyebrow">{{ icon('plus') }} محصول جدید</span>
+    <h1>افزودن محصول</h1>
+    <p class="page-lead">عکس، قیمت و مشخصات محصول را وارد کن تا در ویترین نمایش داده شود.</p>
+  </div>
+  <form class="form-card" method="post" enctype="multipart/form-data">
+    <input type="hidden" name="csrf" value="{{ csrf }}">
+    <div class="form-grid">
+      <label class="field full"><span>نام محصول</span><input name="title" required maxlength="160"></label>
+      <label class="field full"><span>توضیحات</span><textarea name="description" maxlength="5000" rows="4"></textarea></label>
+      <label class="field"><span>قیمت به تومان</span><input name="price_toman" type="number" min="1" required></label>
+      <label class="field"><span>دسته‌بندی</span><select name="category_id">{% for c in categories %}<option value="{{ c.id }}">{{ c.name_fa }}</option>{% endfor %}</select></label>
+      <label class="field"><span>کد محصول (اختیاری)</span><input name="sku" maxlength="64"></label>
+      <label class="field full"><span>تصاویر (۱ تا ۵ تصویر، حداکثر ۲ مگابایت برای هرکدام)</span><input name="images" type="file" accept="image/jpeg,image/png,image/webp" multiple required></label>
+      <label class="check full"><input type="checkbox" name="is_available" value="true" checked><span>محصول موجود است</span></label>
+    </div>
+    <div class="form-actions">
+      <p class="muted small-note">تصاویر به صورت خودکار به WebP تبدیل می‌شوند.</p>
+      <button class="btn" type="submit">{{ icon('check') }}<span>ذخیره محصول</span></button>
+    </div>
+  </form>
+</section>
+{% endblock %}

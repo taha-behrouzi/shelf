@@ -1,1 +1,106 @@
-{% extends 'base.html' %}{% block content %}<section class="hero"><div><span class="eyebrow">ویترین آنلاین، ساده و مرتب</span><h1>محصولاتت رو<br><em>قشنگ‌تر نشون بده.</em></h1><p>یک لینک برای نمایش محصولات، قیمت‌ها و دریافت پیام مشتری‌ها. بدون پیچیدگی فروشگاه‌سازها.</p><div class="actions"><a class="btn" href="/signup">فروشگاهم رو بساز</a><a class="btn ghost" href="/catalog">دیدن کاتالوگ</a></div></div><div class="hero-art"><div class="mock-card"><div class="mock-img">✿</div><b>ویترین دست‌ساز</b><small>محصولات خاص، با سلیقه‌ی تو</small><div class="mock-row"><span>گردنبند دست‌ساز</span><strong>۳۸۰٬۰۰۰ تومان</strong></div><div class="mock-row"><span>کیف بافتنی</span><strong>۵۲۰٬۰۰۰ تومان</strong></div></div></div></section><section class="section"><div class="section-head"><div><span class="eyebrow">ویترین‌ها</span><h2>محصولات تازه</h2></div><a href="/catalog">همه محصولات ←</a></div><div class="grid">{% for p in products %}<a class="product-card" href="/{{ p.store.slug }}/p/{{ p.id }}">{% if p.images %}<img src="/media/{{ p.images[0].storage_key }}" alt="">{% else %}<div class="placeholder">✿</div>{% endif %}<div class="pc-body"><small>{{ p.category.name_fa }}</small><b>{{ p.title }}</b><strong>{{ '{:,}'.format(p.price_toman) }} تومان</strong></div></a>{% else %}<p class="muted">هنوز محصولی منتشر نشده است.</p>{% endfor %}</div></section>{% endblock %}
+{% extends 'base.html' %}
+{% from '_icons.html' import icon %}
+{% from '_macros.html' import product_card %}
+{% block content %}
+<section class="hero">
+  <div class="hero-copy">
+    <span class="eyebrow">{{ icon('spark') }} ویترین آنلاین، ساده و مرتب</span>
+    <h1>محصولاتت را<br><span class="accent">قشنگ‌تر</span> نشان بده.</h1>
+    <p class="hero-lead">یک لینک برای نمایش محصولات، قیمت‌ها و دریافت پیام مشتری‌ها. بدون پیچیدگی فروشگاه‌سازها.</p>
+    <div class="actions">
+      <a class="btn" href="/signup">{{ icon('store') }}<span>فروشگاهم را بساز</span>{{ icon('arrow-left') }}</a>
+      <a class="btn ghost" href="/catalog">{{ icon('grid') }}<span>دیدن کاتالوگ</span></a>
+    </div>
+    <ul class="hero-points">
+      <li>{{ icon('check') }}<span>راه‌اندازی در چند دقیقه</span></li>
+      <li>{{ icon('check') }}<span>بدون پرداخت آنلاین و پیچیدگی</span></li>
+      <li>{{ icon('check') }}<span>دریافت درخواست مشتری در یک پنل</span></li>
+    </ul>
+  </div>
+  <div class="poster" aria-hidden="true">
+    <div class="poster-grid"></div>
+    <div class="poster-disc"></div>
+    <div class="poster-block"></div>
+    <div class="poster-index">۰۱</div>
+    <div class="poster-brand">SHELF<sup>®</sup></div>
+    <div class="poster-caption">CATALOG — INQUIRY — RTL</div>
+    <div class="poster-card">
+      <div class="poster-card-media">{{ icon('image') }}</div>
+      <div class="poster-card-body">
+        <span class="poster-card-meta">HANDMADE / 01</span>
+        <b>ویترین دست‌ساز</b>
+        <small>محصولات خاص، با سلیقه‌ی تو</small>
+        <div class="poster-row"><span>گردنبند دست‌ساز</span><strong>۳۸۰٬۰۰۰ تومان</strong></div>
+        <div class="poster-row"><span>کیف بافتنی</span><strong>۵۲۰٬۰۰۰ تومان</strong></div>
+      </div>
+    </div>
+  </div>
+</section>
+
+<div class="ticker" aria-hidden="true">
+  <div class="ticker-track">
+    <span>ویترین آنلاین <b>✳</b> دریافت درخواست مشتری <b>✳</b> بدون پرداخت آنلاین <b>✳</b> لینک اختصاصی فروشگاه <b>✳</b></span>
+    <span>ویترین آنلاین <b>✳</b> دریافت درخواست مشتری <b>✳</b> بدون پرداخت آنلاین <b>✳</b> لینک اختصاصی فروشگاه <b>✳</b></span>
+  </div>
+</div>
+
+<section class="section">
+  <div class="section-head">
+    <div>
+      <span class="eyebrow">۰۱ / ویترین‌ها</span>
+      <h2>محصولات تازه</h2>
+    </div>
+    <a class="link-arrow" href="/catalog"><span>همه محصولات</span>{{ icon('arrow-left') }}</a>
+  </div>
+  <div class="grid">
+    {% for p in products %}
+      {{ product_card(p, show_category=true) }}
+    {% else %}
+      <div class="empty-state">
+        {{ icon('package') }}
+        <p>هنوز محصولی منتشر نشده است.</p>
+        <a class="link-arrow" href="/signup"><span>اولین فروشگاه را بساز</span>{{ icon('arrow-left') }}</a>
+      </div>
+    {% endfor %}
+  </div>
+</section>
+
+<section class="section features-section">
+  <div class="section-head">
+    <div>
+      <span class="eyebrow">۰۲ / چطور کار می‌کند</span>
+      <h2>ساده، شفاف، سریع</h2>
+    </div>
+  </div>
+  <div class="feature-grid">
+    <article class="feature">
+      <span class="feature-num">۰۱</span>
+      <div class="feature-icon">{{ icon('store') }}</div>
+      <h3>فروشگاهت را بساز</h3>
+      <p>نام، نشانی و دسته‌بندی را وارد کن تا ویترین اختصاصی‌ات آماده شود.</p>
+    </article>
+    <article class="feature">
+      <span class="feature-num">۰۲</span>
+      <div class="feature-icon">{{ icon('package') }}</div>
+      <h3>محصولاتت را نشان بده</h3>
+      <p>عکس، قیمت و توضیح محصولات را در چند ثانیه اضافه کن.</p>
+    </article>
+    <article class="feature">
+      <span class="feature-num">۰۳</span>
+      <div class="feature-icon">{{ icon('message') }}</div>
+      <h3>پیام مشتری را بگیر</h3>
+      <p>مشتری‌ها بدون ثبت‌نام درخواست می‌فرستند و تو در پنل می‌بینی.</p>
+    </article>
+  </div>
+</section>
+
+<section class="cta-band">
+  <div class="cta-inner">
+    <div>
+      <span class="eyebrow light">شروع رایگان</span>
+      <h2>ویترینت را همین امروز بساز.</h2>
+    </div>
+    <a class="btn light" href="/signup">{{ icon('store') }}<span>ساخت فروشگاه</span>{{ icon('arrow-left') }}</a>
+  </div>
+</section>
+{% endblock %}

@@ -1,1 +1,88 @@
-{% extends 'base.html' %}{% block content %}<section class="section"><span class="eyebrow">پنل فروشنده</span><h1>سلام {{ user.full_name }} 👋</h1><div class="stats"><div><small>پلن</small><b>{{ 'حرفه‌ای' if sub.plan=='pro' else 'رایگان' }}</b></div><div><small>محصول فعال</small><b>{{ products|length }} / {{ 'نامحدود' if sub.plan=='pro' else '۱۰' }}</b></div><div><small>درخواست‌های اخیر</small><b>{{ inquiries|length }}</b></div></div><div class="actions"><a class="btn" href="/seller/products/new">افزودن محصول</a><a class="btn ghost" href="/seller/products">مدیریت محصولات</a><a class="btn ghost" href="/seller/inquiries">درخواست‌ها</a><a class="btn ghost" href="/{{ store.slug }}" target="_blank">مشاهده ویترین</a></div><div class="panel"><b>لینک فروشگاه</b><p dir="ltr">{{ request.base_url }}{{ store.slug }}</p><small>این لینک را در بیوی اینستاگرامت قرار بده.</small></div></section>{% endblock %}
+{% extends 'base.html' %}
+{% from '_icons.html' import icon %}
+{% block content %}
+{% set status_labels = {'new': 'جدید', 'answered': 'پاسخ‌داده‌شده', 'resolved': 'بسته‌شده'} %}
+<section class="section dashboard-section">
+  <div class="page-head dashboard-head">
+    <div>
+      <span class="eyebrow">{{ icon('store') }} پنل فروشنده</span>
+      <h1>سلام {{ user.full_name }} <span class="wave">👋</span></h1>
+      <p class="page-lead">ویترین، محصولات و درخواست‌های فروشگاهت را از این‌جا مدیریت کن.</p>
+    </div>
+    <div class="actions">
+      <a class="btn" href="/seller/products/new">{{ icon('plus') }}<span>افزودن محصول</span></a>
+      <a class="btn ghost" href="/seller/products">{{ icon('package') }}<span>مدیریت محصولات</span></a>
+      <a class="btn ghost" href="/seller/inquiries">{{ icon('inbox') }}<span>درخواست‌ها</span></a>
+      <a class="btn ghost" href="/{{ store.slug }}" target="_blank" rel="noopener">{{ icon('external') }}<span>مشاهده ویترین</span></a>
+    </div>
+  </div>
+
+  <div class="stats">
+    <div class="stat">
+      <small>پلن فعلی</small>
+      <b>{{ 'حرفه‌ای' if sub.plan=='pro' else 'رایگان' }}</b>
+      <span class="stat-tag">{{ icon('spark') }} {{ 'امکانات نامحدود' if sub.plan=='pro' else 'تا ۱۰ محصول فعال' }}</span>
+    </div>
+    <div class="stat">
+      <small>محصول فعال</small>
+      <b>{{ products|length }} <span class="stat-divider">/</span> {{ 'نامحدود' if sub.plan=='pro' else '۱۰' }}</b>
+    </div>
+    <div class="stat">
+      <small>درخواست‌های اخیر</small>
+      <b>{{ inquiries|length }}</b>
+    </div>
+  </div>
+
+  <div class="dashboard-grid">
+    <div class="dashboard-col">
+      <div class="panel">
+        <div class="panel-head">
+          <h2>{{ icon('link') }} لینک فروشگاه</h2>
+          <a class="link-arrow" href="/{{ store.slug }}" target="_blank" rel="noopener"><span>مشاهده ویترین</span>{{ icon('arrow-left') }}</a>
+        </div>
+        <p class="panel-note">این لینک را در بیوی اینستاگرامت قرار بده.</p>
+        <div class="store-url"><code>{{ request.base_url }}{{ store.slug }}</code></div>
+      </div>
+
+      <div class="panel">
+        <div class="panel-head">
+          <h2>{{ icon('inbox') }} آخرین درخواست‌ها</h2>
+          <a class="link-arrow" href="/seller/inquiries"><span>همه درخواست‌ها</span>{{ icon('arrow-left') }}</a>
+        </div>
+        {% if inquiries %}
+        <ul class="mini-inquiries">
+          {% for i in inquiries %}
+          <li>
+            <div><b>{{ i.product_title_snapshot }}</b><small>{{ i.customer_name }}{% if i.created_at %} · <bdi dir="ltr">{{ i.created_at.strftime('%Y-%m-%d') }}</bdi>{% endif %}</small></div>
+            <span class="badge badge-{{ i.status }}">{{ status_labels.get(i.status, i.status) }}</span>
+          </li>
+          {% endfor %}
+        </ul>
+        {% else %}
+        <p class="muted mini-empty">هنوز درخواستی ثبت نشده است.</p>
+        {% endif %}
+      </div>
+    </div>
+
+    <div class="panel media-panel">
+      <div class="panel-head">
+        <h2>{{ icon('camera') }} لوگو و کاور فروشگاه</h2>
+      </div>
+      {% if store.logo_key or store.cover_key %}
+      <div class="media-preview-grid">
+        {% if store.logo_key %}<div class="media-preview"><span class="media-label">لوگوی فعلی</span><img src="/media/{{ store.logo_key }}" alt="لوگو" class="media-logo"></div>{% endif %}
+        {% if store.cover_key %}<div class="media-preview"><span class="media-label">کاور فعلی</span><img src="/media/{{ store.cover_key }}" alt="کاور" class="media-cover"></div>{% endif %}
+      </div>
+      {% endif %}
+      <form class="media-form" method="post" action="/seller/store/media" enctype="multipart/form-data">
+        <input type="hidden" name="csrf" value="{{ csrf }}">
+        <label class="field"><span>{{ icon('image') }} لوگو (WebP/JPEG/PNG تا ۲ مگابایت)</span><input name="logo" type="file" accept="image/jpeg,image/png,image/webp"></label>
+        <label class="field"><span>{{ icon('image') }} کاور (WebP/JPEG/PNG تا ۲ مگابایت)</span><input name="cover" type="file" accept="image/jpeg,image/png,image/webp"></label>
+        {% if store.logo_key %}<label class="check"><input type="checkbox" name="remove_logo" value="true"><span>حذف لوگو</span></label>{% endif %}
+        {% if store.cover_key %}<label class="check"><input type="checkbox" name="remove_cover" value="true"><span>حذف کاور</span></label>{% endif %}
+        <button class="btn small" type="submit">{{ icon('upload') }}<span>ذخیره تصاویر فروشگاه</span></button>
+      </form>
+    </div>
+  </div>
+</section>
+{% endblock %}

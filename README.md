@@ -4,19 +4,31 @@ Persian-first catalog and inquiry app based on the Shelf PRD/MVP documents. This
 
 ## Included in this build
 - FastAPI + Jinja2 server-rendered Persian RTL UI.
-- PostgreSQL via SQLAlchemy and Alembic.
-- Seller signup/login, one store per seller, onboarding, dashboard.
-- Product creation with Pillow image decoding/re-encoding to WebP, max 2 MiB source and 1–5 images.
-- Public catalog/store/product pages and inquiry capture.
+- PostgreSQL via SQLAlchemy and Alembic, with unique SKU and active-subscription partial indexes and check constraints.
+- Seller signup/login, one store per seller, onboarding, dashboard, store logo/cover management.
+- Product creation with Pillow image decoding/re-encoding to WebP, max 2 MiB source, pixel/decompression-bomb limits, and 1–5 images.
+- Public catalog with search, category/availability/price filters and pagination; public store/product pages and inquiry capture.
 - Seller inquiry inbox/status/private note.
-- Basic manual admin plan change.
-- Opaque DB-backed sessions, Argon2id, CSRF token check for authenticated forms, CSP/security headers.
+- Manual admin plan change with audit logging; one-time admin provisioning CLI and orphan-media cleanup CLI.
+- Opaque DB-backed sessions with expiry/revocation and rotation, Argon2id, signed anonymous CSRF cookies, authenticated CSRF tokens, strict Origin/Referer validation, honeypots, and PostgreSQL-backed fixed-window rate limiting.
+- CSP/security headers (no inline scripts/styles; no external assets) and structured JSON request logs with redacted event fields.
 - Docker Compose with PostgreSQL; optional Caddy production profile.
+- Backup/restore scripts for PostgreSQL and media, plus integration/security tests.
 
-## Important known gaps before public deployment
-This package is not honestly described as complete or problem-free. In particular, implement and test PostgreSQL-backed login/inquiry rate limiting; anonymous inquiry CSRF token issuance and rate limiting; upload replacement/deletion cleanup and full store logo/cover flows; pagination controls and category/price filter UI; subscription expiry concurrency/idempotency and audit detail; unique SKU enforcement; migration review against the complete database specification; admin bootstrap command; privacy/terms legal review; backup/restore; structured redacted logging; automated tenant-isolation/security tests; Playwright end-to-end tests. Signup/login forms also need anti-automation controls. The app should be treated as staging-only until these are closed.
+## Implemented safeguards
+- Rate limits are stored in PostgreSQL (`rate_limit_buckets`), so they work across multiple web workers/instances. They apply to signup, login (IP + identifier), inquiry submission, and media/product uploads.
+- CSRF: anonymous forms use a signed double-submit cookie (`shelf_anon_csrf`) plus hidden token; authenticated forms use an HMAC token bound to the session. All state-changing requests also require a matching Origin/Referer.
+- Subscriptions and product quotas are transitioned/checked under a store row lock; expired Professional subscriptions transition to Free once and the partial unique index prevents multiple active subscriptions.
+- Media replacement/deletion removes old files; `python -m app.cli cleanup-media --dry-run` detects orphans and without `--dry-run` removes them.
+- `app/static/style.css` is self-contained (no external font/CDN requests).
+- Request logs contain only method, path, status, request ID, duration and client IP; inquiry bodies, contact details, passwords and tokens are not logged.
 
-Signup/login abuse controls and a robust PostgreSQL-backed rate limiter are not yet complete. The legal pages are placeholders and must not be published as final legal text. The initial category taxonomy and Free plan quota are assumptions from the product documents, not market-validated decisions.
+## Remaining gates before public deployment
+- Independent security review/penetration test and a full legal/business review of the Persian privacy/terms pages (current text is substantive but still requires qualified review and real contact/retention details).
+- Configure encrypted off-server backups with a retention policy and run restore drills using `scripts/backup.sh` and `scripts/restore.sh`; the scripts themselves are provided and have been restore-tested locally.
+- Verify TLS/Caddy in the target environment (`docker compose --profile production up --build -d`) with a real domain; the production profile was not runnable here because the container registry returned HTTP 403 for the Caddy image.
+- Add browser-level Playwright end-to-end tests if required for release sign-off; server-side integration/security tests are included.
+- The initial category taxonomy and Free plan quota are assumptions from the product documents, not market-validated decisions.
 
 ## Requirements
 - Docker Engine + Docker Compose plugin.
@@ -36,8 +48,14 @@ Signup/login abuse controls and a robust PostgreSQL-backed rate limiter are not 
    ```bash
    docker compose up --build
    ```
-4. Open http://localhost:8000. The web container is bound to 127.0.0.1 on the host for local access. Health check: http://localhost:8000/healthz
+4. Open http://localhost:8000. The web container is bound to 127.0.0.1 on the host for local access. Health checks: http://localhost:8000/healthz and http://localhost:8000/health
 5. Stop with `Ctrl+C`, or `docker compose down`. Data remains in named volumes. `docker compose down -v` deletes database/media volumes—do not run unless you intend to erase them.
+
+Migrations run automatically from the web entrypoint (`alembic upgrade head`). To run them manually:
+```bash
+docker compose exec web alembic upgrade head
+docker compose exec web alembic current
+```
 
 ## Create the first admin
 After the app and database are running, open a second terminal and run:
@@ -46,15 +64,39 @@ docker compose exec web python -m app.cli create-admin
 ```
 Use a unique password of at least 14 characters. Public signup cannot create admin users. The command refuses to create a second administrator.
 
+## Maintenance
+Find orphaned media files:
+```bash
+docker compose exec web python -m app.cli cleanup-media --dry-run
+docker compose exec web python -m app.cli cleanup-media
+```
+
+Backup and restore PostgreSQL + media:
+```bash
+scripts/backup.sh backups
+scripts/restore.sh backups/<timestamp>
+```
+Store backups encrypted off-server and test restores regularly. `restore.sh` stops the web service while restoring the database and media, then brings it back up.
+
 ## Production deployment (not approved yet)
-Do not deploy this build publicly tomorrow as a live commercial service. Before production: close every known gap above, use a domain you control, set `APP_ENV=production`, `COOKIE_SECURE=true`, `PUBLIC_BASE_URL=https://your-domain`, set `DOMAIN` and `POSTGRES_PASSWORD`, test Caddy TLS, run the full tests, configure encrypted off-server DB+media backups and successfully restore them, publish accurate Persian privacy/terms, and complete security/legal/account ownership review with an authorised adult where required. Only then run:
+Do not deploy this build publicly as a live commercial service until the remaining gates above are closed. Before production: complete independent security/legal review, use a domain you control, set `APP_ENV=production`, `COOKIE_SECURE=true`, `PUBLIC_BASE_URL=https://your-domain`, set `DOMAIN` and `POSTGRES_PASSWORD`, test Caddy TLS, run the full tests, configure encrypted off-server DB+media backups and successfully restore them, and publish accurate Persian privacy/terms. Only then run:
 ```bash
 docker compose --profile production up --build -d
 ```
 
 ## Tests
+Run the integration/security suite against a dedicated PostgreSQL database (do not target the main `shelf` database because the tests drop and recreate tables):
+
 ```bash
+# On the host:
 pip install -e '.[test]'
-pytest
+DATABASE_URL=postgresql+psycopg://shelf:<password>@localhost:5432/shelf_test pytest
+
+# Or inside the running Compose stack:
+docker compose exec db createdb -U shelf shelf_test
+docker compose exec web pip install -e '.[test]'
+docker compose cp Dockerfile compose.yaml README.md alembic.ini pyproject.toml .env.example docker web:/app/
+docker compose cp tests web:/app/tests
+docker compose exec -e DATABASE_URL=postgresql+psycopg://shelf:<password>@db:5432/shelf_test web pytest
 ```
-The included tests are only smoke-level; they do not prove production security.
+The suite covers health/routes, security headers, CSRF/Origin/honeypot, rate limiting, seller signup → onboarding → product/image upload → inquiry → admin plan flow, cross-tenant/IDOR and upload spoofing, XSS/SQL-injection search, media cleanup, store media replacement, session rejection, and admin CLI one-time provisioning. It is not a substitute for independent security testing or browser E2E coverage.

@@ -1,1 +1,117 @@
-{% extends 'base.html' %}{% block content %}<section class="section"><span class="eyebrow">مدیریت داخلی</span><h1>فروشگاه‌ها</h1>{% for s in stores %}<article class="panel"><div class="section-head"><div><b>{{ s.name }}</b><small>{{ s.owner.instagram_handle }} · {{ s.slug }}</small></div><a href="/{{ s.slug }}" target="_blank">مشاهده</a></div><form method="post" action="/admin/stores/{{ s.id }}/plan"><input type="hidden" name="csrf" value="{{ csrf }}"><select name="plan"><option value="free">رایگان</option><option value="pro">حرفه‌ای</option></select><label>تاریخ پایان حرفه‌ای (ISO)<input name="ends_at" placeholder="2027-01-30T23:59:00"></label><button class="btn small">ثبت پلن</button></form></article>{% else %}<p>فروشگاهی ثبت نشده.</p>{% endfor %}</section>{% endblock %}
+{% extends 'base.html' %}
+{% from '_icons.html' import icon %}
+{% block title %}نمای کلی مدیریت | شلف{% endblock %}
+{% block content %}
+{% set active_tab = 'overview' %}
+<section class="section admin-section">
+  <div class="page-head admin-page-head">
+    <div>
+      <span class="eyebrow">{{ icon('shield') }} مدیریت داخلی</span>
+      <h1>نمای کلی</h1>
+      <p class="page-lead">وضعیت فروشگاه‌ها، کاربران و فعالیت‌های اخیر را از یک نگاه ببین.</p>
+    </div>
+    <div class="actions admin-head-actions">
+      <a class="btn small" href="/admin/stores">{{ icon('store') }}<span>مدیریت فروشگاه‌ها</span></a>
+      <a class="btn ghost small" href="/admin/users">{{ icon('user') }}<span>کاربران</span></a>
+    </div>
+  </div>
+
+  {% include 'admin/_tabs.html' %}
+
+  <div class="kpi-grid">
+    <a class="kpi-card" href="/admin/stores">
+      <span class="kpi-label">{{ icon('store') }} فروشگاه‌ها</span>
+      <b class="kpi-value">{{ stats.total_stores }}</b>
+      <span class="kpi-note">{{ stats.public_stores }} عمومی · {{ stats.pending_stores }} در انتظار تکمیل راه‌اندازی</span>
+    </a>
+    <a class="kpi-card" href="/admin/users?role=seller">
+      <span class="kpi-label">{{ icon('user') }} فروشندگان</span>
+      <b class="kpi-value">{{ stats.total_sellers }}</b>
+      <span class="kpi-note">{{ stats.active_sellers }} فعال · {{ stats.total_sellers - stats.active_sellers }} غیرفعال</span>
+    </a>
+    <a class="kpi-card" href="/admin/stores?plan=pro">
+      <span class="kpi-label">{{ icon('spark') }} اشتراک حرفه‌ای فعال</span>
+      <b class="kpi-value">{{ stats.active_pro }}</b>
+      <span class="kpi-note">{{ stats.free_stores }} فروشگاه رایگان یا بدون پلن فعال</span>
+    </a>
+    <a class="kpi-card" href="/catalog">
+      <span class="kpi-label">{{ icon('package') }} محصولات فعال</span>
+      <b class="kpi-value">{{ stats.active_products }}</b>
+      <span class="kpi-note">در ویترین‌های عمومی قابل مشاهده</span>
+    </a>
+    <div class="kpi-card">
+      <span class="kpi-label">{{ icon('inbox') }} درخواست‌های مشتریان</span>
+      <b class="kpi-value">{{ stats.total_inquiries }}</b>
+      <span class="kpi-note">{{ stats.new_inquiries }} درخواست جدید در انتظار پاسخ</span>
+    </div>
+    <a class="kpi-card" href="/admin/stores?onboarding=pending">
+      <span class="kpi-label">{{ icon('clock') }} در انتظار تکمیل راه‌اندازی</span>
+      <b class="kpi-value">{{ stats.pending_stores }}</b>
+      <span class="kpi-note">فروشگاه‌هایی که هنوز عمومی نشده‌اند</span>
+    </a>
+  </div>
+
+  <div class="admin-panels">
+    <div class="admin-detail-col">
+      <section class="admin-panel">
+        <div class="admin-panel-head">
+          <h2>{{ icon('store') }} آخرین فروشگاه‌ها</h2>
+          <a class="link-arrow" href="/admin/stores"><span>همه فروشگاه‌ها</span>{{ icon('arrow-left') }}</a>
+        </div>
+        {% if recent_cards %}
+        <ul class="admin-list">
+          {% for c in recent_cards %}
+          <li class="admin-list-item">
+            <div class="admin-list-main">
+              <b><a class="table-link" href="/admin/stores/{{ c.store.id }}">{{ c.store.name }}</a></b>
+              <small><code dir="ltr">{{ c.store.slug }}</code> · <bdi dir="ltr">{{ c.store.owner.instagram_handle or c.store.owner.email or '—' }}</bdi></small>
+            </div>
+            <div class="badge-row">
+              <span class="badge {{ 'badge-pro' if c.pro else 'badge-free' }}">{{ 'حرفه‌ای' if c.pro else 'رایگان' }}</span>
+              <span class="badge {{ 'badge-public' if c.public else 'badge-hidden' }}">{{ 'عمومی' if c.public else 'پنهان' }}</span>
+            </div>
+          </li>
+          {% endfor %}
+        </ul>
+        {% else %}
+        <p class="muted panel-empty">هنوز فروشگاهی ثبت نشده است.</p>
+        {% endif %}
+      </section>
+
+      <section class="admin-panel">
+        <div class="admin-panel-head">
+          <h2>{{ icon('spark') }} ترکیب پلن فروشگاه‌ها</h2>
+        </div>
+        <div class="plan-split">
+          <div><small>حرفه‌ای فعال</small><b>{{ stats.active_pro }}</b></div>
+          <div><small>رایگان / بدون پلن فعال</small><b>{{ stats.free_stores }}</b></div>
+        </div>
+        <progress class="meter" max="{{ stats.total_stores if stats.total_stores > 0 else 1 }}" value="{{ stats.active_pro }}">{{ stats.active_pro }} از {{ stats.total_stores }}</progress>
+        <p class="panel-note plan-note">اشتراک‌های حرفه‌ای منقضی‌شده در بخش رایگان شمرده می‌شوند و با نخستین بازدید فروشنده به‌صورت خودکار به پلن رایگان تبدیل می‌شوند.</p>
+      </section>
+    </div>
+
+    <section class="admin-panel">
+      <div class="admin-panel-head">
+        <h2>{{ icon('clock') }} آخرین فعالیت‌ها</h2>
+        <a class="link-arrow" href="/admin/audit"><span>گزارش کامل</span>{{ icon('arrow-left') }}</a>
+      </div>
+      {% if recent_logs %}
+      <ul class="admin-list activity-list">
+        {% for item in recent_logs %}
+        <li class="admin-list-item">
+          <div class="admin-list-main">
+            <b>{{ action_labels.get(item.log.action, item.log.action) }}</b>
+            <small>{{ item.actor.full_name if item.actor else 'سیستم' }}{% if item.log.created_at %} · <bdi dir="ltr">{{ item.log.created_at.strftime('%Y-%m-%d %H:%M') }}</bdi>{% endif %}</small>
+          </div>
+          <code class="audit-entity" dir="ltr">{{ item.log.entity_type }}#{{ item.log.entity_id }}</code>
+        </li>
+        {% endfor %}
+      </ul>
+      {% else %}
+      <p class="muted panel-empty">هنوز فعالیتی ثبت نشده است.</p>
+      {% endif %}
+    </section>
+  </div>
+</section>
+{% endblock %}

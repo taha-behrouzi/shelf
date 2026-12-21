@@ -1,0 +1,86 @@
+{% extends 'base.html' %}
+{% from '_icons.html' import icon %}
+{% block title %}گزارش فعالیت | مدیریت شلف{% endblock %}
+{% block content %}
+{% set active_tab = 'audit' %}
+<section class="section admin-section">
+  <div class="page-head admin-page-head">
+    <div>
+      <span class="eyebrow">{{ icon('clock') }} مدیریت داخلی</span>
+      <h1>گزارش فعالیت</h1>
+      <p class="page-lead">تاریخچه اقدامات مدیریتی روی پلن‌ها، فروشگاه‌ها و حساب‌ها را ببین.</p>
+    </div>
+    <div class="actions admin-head-actions">
+      <a class="btn ghost small" href="/admin/audit">{{ icon('filter') }}<span>پاک کردن فیلتر</span></a>
+    </div>
+  </div>
+
+  {% include 'admin/_tabs.html' %}
+
+  <form class="admin-filters narrow" method="get">
+    <div class="filter-field">
+      <label for="action">نوع رویداد</label>
+      <select id="action" name="action">
+        <option value="">همه رویدادها</option>
+        {% for a in actions %}
+        <option value="{{ a }}" {% if action == a %}selected{% endif %}>{{ action_labels.get(a, a) }} — {{ a }}</option>
+        {% endfor %}
+      </select>
+    </div>
+    <div class="filter-submit">
+      <button class="btn" type="submit">{{ icon('filter') }}<span>اعمال فیلتر</span></button>
+    </div>
+  </form>
+
+  <div class="results-bar">
+    <span class="eyebrow">نتیجه‌ها</span>
+    <span class="result-query">{{ total }} رویداد</span>
+  </div>
+
+  {% if items %}
+  <div class="admin-table-wrap">
+    <table class="admin-table admin-audit-table">
+      <thead>
+        <tr><th>زمان (UTC)</th><th>رویداد</th><th>اقدام‌کننده</th><th>موجودیت</th></tr>
+      </thead>
+      <tbody>
+        {% for item in items %}
+        <tr>
+          <td><bdi dir="ltr">{{ item.log.created_at.strftime('%Y-%m-%d %H:%M:%S') if item.log.created_at else '—' }}</bdi></td>
+          <td>
+            <span class="cell-main">{{ action_labels.get(item.log.action, item.log.action) }}</span>
+            <span class="cell-sub" dir="ltr">{{ item.log.action }}</span>
+          </td>
+          <td>
+            {% if item.actor %}
+            <span class="cell-main">{{ item.actor.full_name }}</span>
+            <span class="cell-sub" dir="ltr">{{ item.actor.email or item.actor.instagram_handle or '—' }}</span>
+            {% else %}
+            <span class="muted">سیستم</span>
+            {% endif %}
+          </td>
+          <td>
+            <code class="audit-entity" dir="ltr">{{ item.log.entity_type }}#{{ item.log.entity_id }}</code>
+          </td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  {% else %}
+  <div class="empty-state">
+    {{ icon('clock') }}
+    <p>رویدادی با این فیلتر پیدا نشد.</p>
+    <a class="btn ghost small" href="/admin/audit">{{ icon('filter') }}<span>پاک کردن فیلتر</span></a>
+  </div>
+  {% endif %}
+
+  {% if pages > 1 %}
+  <nav class="pagination" aria-label="صفحه‌بندی">
+    {% for n in range(1, pages + 1) %}
+      <a href="?{{ pagination_query }}{% if pagination_query %}&{% endif %}page_num={{ n }}" {% if n == page_num %}aria-current="page"{% endif %}>{{ n }}</a>
+    {% endfor %}
+  </nav>
+  {% endif %}
+</section>
+{% endblock %}

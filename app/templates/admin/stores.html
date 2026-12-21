@@ -1,0 +1,155 @@
+{% extends 'base.html' %}
+{% from '_icons.html' import icon %}
+{% block title %}مدیریت فروشگاه‌ها | شلف{% endblock %}
+{% block content %}
+{% set active_tab = 'stores' %}
+<section class="section admin-section">
+  <div class="page-head admin-page-head">
+    <div>
+      <span class="eyebrow">{{ icon('store') }} مدیریت داخلی</span>
+      <h1>فروشگاه‌ها</h1>
+      <p class="page-lead">فروشگاه‌ها را جست‌وجو کن، پلن را تغییر بده و وضعیت نمایش عمومی را کنترل کن.</p>
+    </div>
+    <div class="actions admin-head-actions">
+      <a class="btn ghost small" href="/admin/stores">{{ icon('filter') }}<span>پاک کردن فیلترها</span></a>
+    </div>
+  </div>
+
+  {% include 'admin/_tabs.html' %}
+
+  <form class="admin-filters" method="get">
+    <div class="filter-field filter-search">
+      <label for="q">جست‌وجو</label>
+      <div class="input-icon">
+        {{ icon('search') }}
+        <input id="q" name="q" value="{{ q }}" placeholder="نام فروشگاه، نشانی، مالک یا ایمیل...">
+      </div>
+    </div>
+    <div class="filter-field">
+      <label for="plan">پلن</label>
+      <select id="plan" name="plan">
+        <option value="">همه پلن‌ها</option>
+        <option value="pro" {% if plan == 'pro' %}selected{% endif %}>حرفه‌ای</option>
+        <option value="free" {% if plan == 'free' %}selected{% endif %}>رایگان</option>
+      </select>
+    </div>
+    <div class="filter-field">
+      <label for="visibility">نمایش</label>
+      <select id="visibility" name="visibility">
+        <option value="">همه وضعیت‌ها</option>
+        <option value="public" {% if visibility == 'public' %}selected{% endif %}>عمومی</option>
+        <option value="hidden" {% if visibility == 'hidden' %}selected{% endif %}>پنهان</option>
+      </select>
+    </div>
+    <div class="filter-field">
+      <label for="onboarding">راه‌اندازی</label>
+      <select id="onboarding" name="onboarding">
+        <option value="">همه</option>
+        <option value="done" {% if onboarding == 'done' %}selected{% endif %}>تکمیل‌شده</option>
+        <option value="pending" {% if onboarding == 'pending' %}selected{% endif %}>در انتظار تکمیل</option>
+      </select>
+    </div>
+    <div class="filter-submit">
+      <button class="btn" type="submit">{{ icon('filter') }}<span>اعمال فیلتر</span></button>
+    </div>
+  </form>
+
+  <div class="results-bar">
+    <span class="eyebrow">نتیجه‌ها</span>
+    <span class="result-query">{{ total }} فروشگاه</span>
+  </div>
+
+  <div class="admin-grid">
+    {% for c in cards %}
+    {% set s = c.store %}
+    <article class="admin-card">
+      <div class="admin-card-head">
+        <div class="admin-card-title">
+          <h2><a href="/admin/stores/{{ s.id }}">{{ s.name }}</a></h2>
+          <div class="admin-meta">
+            {{ icon('user') }}<span dir="ltr">{{ s.owner.instagram_handle or s.owner.email or '—' }}</span>
+            <span class="dot">·</span>
+            <code dir="ltr">{{ s.slug }}</code>
+          </div>
+        </div>
+        <div class="badge-row">
+          <span class="badge {{ 'badge-pro' if c.pro else 'badge-free' }}">{{ 'حرفه‌ای' if c.pro else 'رایگان' }}</span>
+          <span class="badge {{ 'badge-public' if c.public else 'badge-hidden' }}">{{ 'عمومی' if c.public else 'پنهان' }}</span>
+          {% if not c.owner_active %}<span class="badge badge-disabled">کاربر غیرفعال</span>{% endif %}
+        </div>
+      </div>
+
+      <div class="admin-facts">
+        <div class="admin-fact">
+          <small>محصول فعال</small>
+          <b>{{ c.products }}</b>
+        </div>
+        <div class="admin-fact">
+          <small>درخواست‌ها</small>
+          <b>{{ c.inquiries }}{% if c.new_inquiries %} <span class="fact-sub">({{ c.new_inquiries }} جدید)</span>{% endif %}</b>
+        </div>
+        <div class="admin-fact">
+          <small>پایان پلن</small>
+          <b class="fact-date" dir="ltr">{{ c.ends_label or '—' }}</b>
+        </div>
+      </div>
+
+      <form class="admin-form" method="post" action="/admin/stores/{{ s.id }}/plan">
+        <input type="hidden" name="csrf" value="{{ csrf }}">
+        <input type="hidden" name="next" value="/admin/stores">
+        <div class="form-grid">
+          <label class="field"><span>پلن</span><select name="plan">
+            <option value="free" {% if not c.pro %}selected{% endif %}>رایگان</option>
+            <option value="pro" {% if c.pro %}selected{% endif %}>حرفه‌ای</option>
+          </select></label>
+          <label class="field"><span>پایان حرفه‌ای (UTC)</span><input name="ends_at" type="datetime-local" value="{{ c.ends_input }}" required></label>
+        </div>
+        <div class="form-actions admin-actions">
+          <button class="btn small" type="submit">{{ icon('spark') }}<span>ثبت پلن</span></button>
+        </div>
+      </form>
+
+      <div class="store-admin-actions">
+        {% if c.public %}
+        <form method="post" action="/admin/stores/{{ s.id }}/visibility">
+          <input type="hidden" name="csrf" value="{{ csrf }}">
+          <input type="hidden" name="next" value="/admin/stores">
+          <input type="hidden" name="action" value="hide">
+          <button class="btn ghost small" type="submit">{{ icon('eye-off') }}<span>پنهان کردن از کاتالوگ</span></button>
+        </form>
+        {% elif c.onboarded and c.owner_active %}
+        <form method="post" action="/admin/stores/{{ s.id }}/visibility">
+          <input type="hidden" name="csrf" value="{{ csrf }}">
+          <input type="hidden" name="next" value="/admin/stores">
+          <input type="hidden" name="action" value="show">
+          <button class="btn small" type="submit">{{ icon('eye') }}<span>نمایش در کاتالوگ</span></button>
+        </form>
+        {% else %}
+        <span class="muted admin-hint">{% if not c.onboarded %}در انتظار تکمیل راه‌اندازی{% else %}حساب مالک غیرفعال است{% endif %}</span>
+        {% endif %}
+        <div class="admin-card-links">
+          <a class="link-arrow" href="/admin/stores/{{ s.id }}"><span>جزئیات</span>{{ icon('arrow-left') }}</a>
+          {% if c.public %}
+          <a class="link-arrow" href="/{{ s.slug }}" target="_blank" rel="noopener"><span>مشاهده</span>{{ icon('external') }}</a>
+          {% endif %}
+        </div>
+      </div>
+    </article>
+    {% else %}
+    <div class="empty-state admin-empty">
+      {{ icon('store') }}
+      <p>فروشگاهی با این فیلترها پیدا نشد.</p>
+      <a class="btn ghost small" href="/admin/stores">{{ icon('filter') }}<span>پاک کردن فیلترها</span></a>
+    </div>
+    {% endfor %}
+  </div>
+
+  {% if pages > 1 %}
+  <nav class="pagination" aria-label="صفحه‌بندی">
+    {% for n in range(1, pages + 1) %}
+      <a href="?{{ pagination_query }}{% if pagination_query %}&{% endif %}page_num={{ n }}" {% if n == page_num %}aria-current="page"{% endif %}>{{ n }}</a>
+    {% endfor %}
+  </nav>
+  {% endif %}
+</section>
+{% endblock %}

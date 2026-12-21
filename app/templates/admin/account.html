@@ -1,0 +1,52 @@
+{% extends 'base.html' %}
+{% from '_icons.html' import icon %}
+{% block title %}حساب مدیر | شلف{% endblock %}
+{% block content %}
+{% set active_tab = 'account' %}
+<section class="section admin-section">
+  <div class="page-head admin-page-head">
+    <div>
+      <span class="eyebrow">{{ icon('shield') }} مدیریت داخلی</span>
+      <h1>حساب مدیر</h1>
+      <p class="page-lead">اطلاعات حساب و امنیت ورود مدیر را مدیریت کن.</p>
+    </div>
+  </div>
+
+  {% include 'admin/_tabs.html' %}
+
+  <div class="admin-detail-grid admin-account-grid">
+    <section class="admin-panel">
+      <div class="admin-panel-head">
+        <h2>{{ icon('shield') }} اطلاعات حساب</h2>
+      </div>
+      <dl class="admin-dl">
+        <div><dt>نام</dt><dd>{{ admin.full_name }}</dd></div>
+        <div><dt>ایمیل ورود</dt><dd dir="ltr">{{ admin.email or '—' }}</dd></div>
+        <div><dt>نقش</dt><dd><span class="badge badge-pro">مدیر</span></dd></div>
+        <div><dt>تاریخ عضویت</dt><dd dir="ltr">{{ admin.created_at.strftime('%Y-%m-%d') if admin.created_at else '—' }}</dd></div>
+        <div><dt>آخرین ورود</dt><dd dir="ltr">{{ admin.last_login_at.strftime('%Y-%m-%d %H:%M') if admin.last_login_at else '—' }}</dd></div>
+        <div><dt>نشست‌های فعال</dt><dd>{{ active_sessions }}</dd></div>
+      </dl>
+      <p class="panel-note form-note">ساخت یا بازیابی حساب مدیر فقط از طریق ابزار خط فرمان <code dir="ltr">python -m app.cli create-admin</code> انجام می‌شود و از ثبت‌نام عمومی ممکن نیست.</p>
+    </section>
+
+    <section class="admin-panel">
+      <div class="admin-panel-head">
+        <h2>{{ icon('lock') }} تغییر رمز عبور</h2>
+      </div>
+      <p class="panel-note">رمز جدید باید حداقل ۱۴ کاراکتر باشد. با تغییر رمز، سایر نشست‌های فعال مدیر بسته می‌شوند و نشست فعلی باقی می‌ماند.</p>
+      <form class="account-form" method="post" action="/admin/account/password">
+        <input type="hidden" name="csrf" value="{{ csrf }}">
+        <div class="form-grid">
+          <label class="field full"><span>رمز عبور فعلی</span><input name="current_password" type="password" autocomplete="current-password" required></label>
+          <label class="field full"><span>رمز عبور جدید (حداقل ۱۴ کاراکتر)</span><input name="new_password" type="password" minlength="14" maxlength="256" autocomplete="new-password" required></label>
+          <label class="field full"><span>تکرار رمز عبور جدید</span><input name="confirm_password" type="password" minlength="14" maxlength="256" autocomplete="new-password" required></label>
+        </div>
+        <div class="form-actions admin-actions">
+          <button class="btn" type="submit">{{ icon('lock') }}<span>تغییر رمز عبور</span></button>
+        </div>
+      </form>
+    </section>
+  </div>
+</section>
+{% endblock %}

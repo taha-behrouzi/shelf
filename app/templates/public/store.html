@@ -1,1 +1,51 @@
-{% extends 'base.html' %}{% block title %}{{ store.name }} | شلف{% endblock %}{% block content %}<section class="store-hero"><span class="eyebrow">فروشگاه</span><h1>{{ store.name }}</h1><p>{{ store.description or 'به ویترین ما خوش آمدید.' }}</p><code dir="ltr">{{ request.base_url }}{{ store.slug }}</code></section><section class="section"><div class="grid">{% for p in products %}<a class="product-card" href="/{{ store.slug }}/p/{{ p.id }}">{% if p.images %}<img src="/media/{{ p.images[0].storage_key }}" alt="">{% else %}<div class="placeholder">✿</div>{% endif %}<div class="pc-body"><b>{{ p.title }}</b><strong>{{ '{:,}'.format(p.price_toman) }} تومان</strong></div></a>{% else %}<p>هنوز محصولی منتشر نشده است.</p>{% endfor %}</div></section>{% endblock %}
+{% extends 'base.html' %}
+{% from '_icons.html' import icon %}
+{% from '_macros.html' import product_card %}
+{% block title %}{{ store.name }} | شلف{% endblock %}
+{% block content %}
+<section class="store-hero">
+  <div class="store-cover-wrap">
+    {% if store.cover_key %}
+      <img src="/media/{{ store.cover_key }}" alt="" class="store-cover">
+    {% else %}
+      <div class="store-cover-poster" aria-hidden="true">
+        <span>SHELF®</span><b>{{ store.name }}</b><i></i>
+      </div>
+    {% endif %}
+  </div>
+  <div class="store-head">
+    {% if store.logo_key %}
+      <img src="/media/{{ store.logo_key }}" alt="لوگوی {{ store.name }}" class="store-logo">
+    {% else %}
+      <div class="store-logo-placeholder" aria-hidden="true">{{ icon('store') }}</div>
+    {% endif %}
+    <div class="store-title">
+      <span class="eyebrow">{{ icon('store') }} فروشگاه</span>
+      <h1>{{ store.name }}</h1>
+      <p>{{ store.description or 'به ویترین ما خوش آمدید.' }}</p>
+    </div>
+    <div class="store-link">
+      <span class="eyebrow">{{ icon('link') }} نشانی فروشگاه</span>
+      <code dir="ltr">{{ request.base_url }}{{ store.slug }}</code>
+    </div>
+  </div>
+</section>
+<section class="section">
+  <div class="section-head">
+    <div>
+      <span class="eyebrow">ویترین</span>
+      <h2>محصولات</h2>
+    </div>
+  </div>
+  <div class="grid">
+    {% for p in products %}
+      {{ product_card(p, store_slug=store.slug) }}
+    {% else %}
+      <div class="empty-state">
+        {{ icon('package') }}
+        <p>هنوز محصولی منتشر نشده است.</p>
+      </div>
+    {% endfor %}
+  </div>
+</section>
+{% endblock %}

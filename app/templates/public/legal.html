@@ -1,1 +1,26 @@
-{% extends 'base.html' %}{% block content %}<section class="section narrow"><h1>{{ title }}</h1><p>{{ body }}</p><div class="alert">این صفحه متن نمونه دارد. پیش از راه‌اندازی عمومی باید متن دقیق و تأییدشده جایگزین شود.</div></section>{% endblock %}
+{% extends 'base.html' %}
+{% from '_icons.html' import icon %}
+{% block content %}
+<section class="section legal-section">
+  <div class="page-head">
+    <span class="eyebrow">{{ icon('shield') }} حقوقی</span>
+    <h1>{{ title }}</h1>
+    <p class="page-lead">اطلاعات این صفحه بخشی از شرایط استفاده از شلف است.</p>
+  </div>
+  <div class="legal-layout">
+    <aside class="legal-aside">
+      <div class="legal-aside-icon">{{ icon('shield') }}</div>
+      <b>شلف — نسخه MVP</b>
+      <p>برای مشاهده، اصلاح یا حذف اطلاعات خود از طریق فروشنده مربوطه یا مالک سرویس درخواست دهید.</p>
+    </aside>
+    <div class="legal-body">
+      {% for para in paragraphs %}
+      <article class="legal-item">
+        <span class="legal-num">{{ '%02d'|format(loop.index) }}</span>
+        <p>{{ para }}</p>
+      </article>
+      {% endfor %}
+    </div>
+  </div>
+</section>
+{% endblock %}

@@ -1,1 +1,57 @@
-{% extends 'base.html' %}{% block content %}<section class="section"><h1>درخواست‌های مشتریان</h1><div class="filters"><a href="/seller/inquiries">همه</a> · <a href="?status=new">جدید</a> · <a href="?status=answered">پاسخ‌داده‌شده</a> · <a href="?status=resolved">بسته‌شده</a></div>{% for i in items %}<article class="panel inquiry"><b>{{ i.product_title_snapshot }}</b><small>{{ i.customer_name }} · {{ i.status }}</small><p>{{ i.message }}</p><p dir="auto">{{ i.customer_instagram or '' }} {{ i.customer_phone or '' }} {{ i.customer_email or '' }}</p><form method="post" action="/seller/inquiries/{{ i.id }}"><input type="hidden" name="csrf" value="{{ csrf }}"><select name="status"><option value="new" {% if i.status=='new' %}selected{% endif %}>جدید</option><option value="answered" {% if i.status=='answered' %}selected{% endif %}>پاسخ داده شد</option><option value="resolved" {% if i.status=='resolved' %}selected{% endif %}>بسته شد</option></select><textarea name="seller_note" maxlength="2000" placeholder="یادداشت خصوصی شما">{{ i.seller_note or '' }}</textarea><button class="btn small">ذخیره</button></form></article>{% else %}<p>درخواستی وجود ندارد.</p>{% endfor %}</section>{% endblock %}
+{% extends 'base.html' %}
+{% from '_icons.html' import icon %}
+{% block content %}
+{% set status_labels = {'new': 'جدید', 'answered': 'پاسخ‌داده‌شده', 'resolved': 'بسته‌شده'} %}
+<section class="section">
+  <div class="page-head">
+    <span class="eyebrow">{{ icon('inbox') }} صندوق پیام</span>
+    <h1>درخواست‌های مشتریان</h1>
+    <p class="page-lead">پیام‌های محصولات را بررسی و وضعیت پیگیری را ثبت کن.</p>
+  </div>
+  <nav class="filter-tabs" aria-label="فیلتر وضعیت">
+    <a class="{% if not status %}active{% endif %}" href="/seller/inquiries">همه</a>
+    <a class="{% if status == 'new' %}active{% endif %}" href="?status=new">جدید</a>
+    <a class="{% if status == 'answered' %}active{% endif %}" href="?status=answered">پاسخ‌داده‌شده</a>
+    <a class="{% if status == 'resolved' %}active{% endif %}" href="?status=resolved">بسته‌شده</a>
+  </nav>
+  <div class="inquiry-list">
+    {% for i in items %}
+    <article class="inquiry-item">
+      <div class="inquiry-head">
+        <div>
+          <span class="eyebrow">{{ icon('clock') }} {% if i.created_at %}<bdi dir="ltr">{{ i.created_at.strftime('%Y-%m-%d %H:%M') }}</bdi>{% endif %}</span>
+          <h2>{{ i.product_title_snapshot }}</h2>
+          <small class="muted">{{ i.customer_name }}</small>
+        </div>
+        <span class="badge badge-{{ i.status }}">{{ status_labels.get(i.status, i.status) }}</span>
+      </div>
+      <blockquote class="inquiry-message">{{ i.message }}</blockquote>
+      {% if i.customer_instagram or i.customer_phone or i.customer_email %}
+      <div class="contact-chips">
+        {% if i.customer_instagram %}<span class="contact-chip">{{ icon('instagram') }}<span dir="ltr">{{ i.customer_instagram }}</span></span>{% endif %}
+        {% if i.customer_phone %}<span class="contact-chip">{{ icon('phone') }}<span dir="ltr">{{ i.customer_phone }}</span></span>{% endif %}
+        {% if i.customer_email %}<span class="contact-chip">{{ icon('mail') }}<span dir="ltr">{{ i.customer_email }}</span></span>{% endif %}
+      </div>
+      {% endif %}
+      <form class="inquiry-update" method="post" action="/seller/inquiries/{{ i.id }}">
+        <input type="hidden" name="csrf" value="{{ csrf }}">
+        <div class="form-grid inquiry-grid">
+          <label class="field"><span>وضعیت</span><select name="status">
+            <option value="new" {% if i.status=='new' %}selected{% endif %}>جدید</option>
+            <option value="answered" {% if i.status=='answered' %}selected{% endif %}>پاسخ داده شد</option>
+            <option value="resolved" {% if i.status=='resolved' %}selected{% endif %}>بسته شد</option>
+          </select></label>
+          <label class="field"><span>یادداشت خصوصی شما</span><textarea name="seller_note" maxlength="2000" placeholder="یادداشت خصوصی شما">{{ i.seller_note or '' }}</textarea></label>
+        </div>
+        <div class="form-actions inquiry-actions"><button class="btn small" type="submit">{{ icon('check') }}<span>ذخیره</span></button></div>
+      </form>
+    </article>
+    {% else %}
+    <div class="empty-state">
+      {{ icon('inbox') }}
+      <p>درخواستی وجود ندارد.</p>
+    </div>
+    {% endfor %}
+  </div>
+</section>
+{% endblock %}

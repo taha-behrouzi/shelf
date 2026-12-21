@@ -1,1 +1,70 @@
-{% extends 'base.html' %}{% block title %}کاتالوگ محصولات | شلف{% endblock %}{% block content %}<section class="section"><span class="eyebrow">کاتالوگ عمومی</span><h1>محصولات فروشگاه‌ها</h1><form class="search" method="get"><input name="q" value="{{ q }}" placeholder="جست‌وجوی محصول..."><button class="btn">جست‌وجو</button></form><div class="grid">{% for p in products %}<a class="product-card" href="/{{ p.store.slug }}/p/{{ p.id }}">{% if p.images %}<img src="/media/{{ p.images[0].storage_key }}" alt="">{% else %}<div class="placeholder">✿</div>{% endif %}<div class="pc-body"><small>{{ p.category.name_fa }} · {{ p.store.name }}</small><b>{{ p.title }}</b><strong>{{ '{:,}'.format(p.price_toman) }} تومان</strong></div></a>{% else %}<p class="muted">محصولی پیدا نشد.</p>{% endfor %}</div></section>{% endblock %}
+{% extends 'base.html' %}
+{% from '_icons.html' import icon %}
+{% from '_macros.html' import product_card %}
+{% block title %}کاتالوگ محصولات | شلف{% endblock %}
+{% block content %}
+<section class="section page-section">
+  <div class="page-head">
+    <span class="eyebrow">{{ icon('grid') }} کاتالوگ عمومی</span>
+    <h1>محصولات فروشگاه‌ها</h1>
+    <p class="page-lead">در ویترین‌های ساخته‌شده بگرد و محصول مورد علاقه‌ات را پیدا کن.</p>
+  </div>
+  <form class="filters-card" method="get">
+    <div class="filter-field filter-search">
+      <label for="q">جست‌وجو</label>
+      <div class="input-icon">
+        {{ icon('search') }}
+        <input id="q" name="q" value="{{ q }}" placeholder="جست‌وجوی محصول...">
+      </div>
+    </div>
+    <div class="filter-field">
+      <label for="category">دسته‌بندی</label>
+      <select id="category" name="category">
+        <option value="">همه دسته‌ها</option>
+        {% for c in categories %}<option value="{{ c.slug }}" {% if category==c.slug %}selected{% endif %}>{{ c.name_fa }}</option>{% endfor %}
+      </select>
+    </div>
+    <div class="filter-field">
+      <label for="availability">وضعیت</label>
+      <select id="availability" name="availability">
+        <option value="">همه</option>
+        <option value="available" {% if availability=='available' %}selected{% endif %}>موجود</option>
+        <option value="unavailable" {% if availability=='unavailable' %}selected{% endif %}>ناموجود</option>
+      </select>
+    </div>
+    <div class="filter-field">
+      <label for="min_price">از قیمت</label>
+      <input id="min_price" name="min_price" type="number" min="0" value="{{ min_price if min_price is not none else '' }}" placeholder="حداقل قیمت">
+    </div>
+    <div class="filter-field">
+      <label for="max_price">تا قیمت</label>
+      <input id="max_price" name="max_price" type="number" min="0" value="{{ max_price if max_price is not none else '' }}" placeholder="حداکثر قیمت">
+    </div>
+    <div class="filter-submit">
+      <button class="btn" type="submit">{{ icon('filter') }}<span>اعمال فیلتر</span></button>
+    </div>
+  </form>
+  <div class="results-bar">
+    <span class="eyebrow">نتیجه‌ها</span>
+    {% if q %}<span class="result-query">«{{ q }}»</span>{% endif %}
+  </div>
+  <div class="grid">
+    {% for p in products %}
+      {{ product_card(p, show_category=true, show_store=true) }}
+    {% else %}
+      <div class="empty-state">
+        {{ icon('search') }}
+        <p>محصولی پیدا نشد.</p>
+        <a class="link-arrow" href="/catalog"><span>پاک کردن فیلترها</span>{{ icon('arrow-left') }}</a>
+      </div>
+    {% endfor %}
+  </div>
+  {% if pages > 1 %}
+  <nav class="pagination" aria-label="صفحه‌بندی">
+    {% for n in range(1, pages + 1) %}
+      <a href="?{{ pagination_query }}&page_num={{ n }}" {% if n==page_num %}aria-current="page"{% endif %}>{{ n }}</a>
+    {% endfor %}
+  </nav>
+  {% endif %}
+</section>
+{% endblock %}

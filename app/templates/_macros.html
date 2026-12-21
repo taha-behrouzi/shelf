@@ -1,0 +1,24 @@
+{% from '_icons.html' import icon %}
+{% macro product_card(p, show_category=false, show_store=false, store_slug='') -%}
+{% if store_slug %}{% set slug = store_slug %}{% else %}{% set slug = p.store.slug %}{% endif %}
+<a class="product-card" href="/{{ slug }}/p/{{ p.id }}">
+  <div class="product-media">
+    {% if p.images %}
+      <img src="/media/{{ p.images[0].storage_key }}" alt="{{ p.title }}" loading="lazy">
+    {% else %}
+      <div class="placeholder">{{ icon('image', 'placeholder-icon') }}</div>
+    {% endif %}
+    <span class="card-arrow">{{ icon('arrow-left') }}</span>
+  </div>
+  <div class="pc-body">
+    {% if show_category or show_store %}
+    <div class="pc-meta">
+      {% if show_category %}<span>{{ p.category.name_fa }}</span>{% endif %}
+      {% if show_store %}<span class="pc-store">{{ p.store.name }}</span>{% endif %}
+    </div>
+    {% endif %}
+    <b class="pc-title">{{ p.title }}</b>
+    <div class="pc-price"><strong>{{ '{:,}'.format(p.price_toman) }} تومان</strong></div>
+  </div>
+</a>
+{%- endmacro %}

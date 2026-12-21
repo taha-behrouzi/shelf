@@ -1,1 +1,36 @@
-{% extends 'base.html' %}{% block content %}<section class="auth"><span class="eyebrow">شروع رایگان</span><h1>فروشگاهت رو بساز</h1><p class="muted">در چند قدم، ویترین محصولاتت آماده می‌شه.</p><form class="panel" method="post"><label>نام و نام خانوادگی<input name="full_name" required maxlength="120"></label><label>شناسه اینستاگرام<input name="instagram_handle" dir="ltr" required maxlength="60" placeholder="your_page"></label><label>نام فروشگاه<input name="store_name" required maxlength="120"></label><label>رمز عبور<input type="password" name="password" minlength="8" required></label><label>تکرار رمز عبور<input type="password" name="password_confirm" minlength="8" required></label><button class="btn">ثبت‌نام</button></form><p>حساب داری؟ <a href="/login">وارد شو</a></p></section>{% endblock %}
+{% extends 'base.html' %}
+{% from '_icons.html' import icon %}
+{% block content %}
+<section class="auth-layout">
+  <div class="auth-poster" aria-hidden="true">
+    <div class="auth-disc"></div>
+    <div class="auth-poster-box"></div>
+    <div class="auth-poster-top">
+      <span class="auth-poster-brand">SHELF<span>®</span></span>
+      <span class="auth-poster-meta">CATALOG / INQUIRY</span>
+    </div>
+    <div class="auth-poster-copy">ویترینت را<span class="light-text">ساده و متمایز نشان بده.</span></div>
+    <div class="auth-poster-bottom">EST. 2026 — RTL UI</div>
+  </div>
+  <div class="auth-panel">
+    <div class="auth-head">
+      <span class="eyebrow">{{ icon('spark') }} شروع رایگان</span>
+      <h1>فروشگاهت رو بساز</h1>
+      <p>در چند قدم، ویترین محصولاتت آماده می‌شه.</p>
+    </div>
+    <form class="auth-form" method="post">
+      <input type="hidden" name="csrf" value="{{ anon_csrf }}">
+      <label class="field"><span>نام و نام خانوادگی</span><input name="full_name" required maxlength="120"></label>
+      <label class="field"><span>شناسه اینستاگرام</span><input name="instagram_handle" dir="ltr" required maxlength="60" placeholder="your_page"></label>
+      <label class="field"><span>نام فروشگاه</span><input name="store_name" required maxlength="120"></label>
+      <div class="form-grid">
+        <label class="field"><span>رمز عبور</span><input type="password" name="password" minlength="8" required></label>
+        <label class="field"><span>تکرار رمز عبور</span><input type="password" name="password_confirm" minlength="8" required></label>
+      </div>
+      <div class="hp"><label>Website<input name="website" tabindex="-1" autocomplete="off"></label></div>
+      <button class="btn full" type="submit">{{ icon('store') }}<span>ثبت‌نام</span>{{ icon('arrow-left') }}</button>
+    </form>
+    <p class="auth-alt">حساب داری؟ <a href="/login">وارد شو</a></p>
+  </div>
+</section>
+{% endblock %}

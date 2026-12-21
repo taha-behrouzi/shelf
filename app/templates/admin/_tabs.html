@@ -1,0 +1,18 @@
+{% from '_icons.html' import icon %}
+<nav class="admin-tabs" aria-label="بخش‌های مدیریت">
+  <a class="{{ 'active' if active_tab == 'overview' else '' }}" href="/admin">
+    {{ icon('grid') }}<span>نمای کلی</span>
+  </a>
+  <a class="{{ 'active' if active_tab == 'stores' else '' }}" href="/admin/stores">
+    {{ icon('store') }}<span>فروشگاه‌ها</span>
+  </a>
+  <a class="{{ 'active' if active_tab == 'users' else '' }}" href="/admin/users">
+    {{ icon('user') }}<span>کاربران</span>
+  </a>
+  <a class="{{ 'active' if active_tab == 'audit' else '' }}" href="/admin/audit">
+    {{ icon('clock') }}<span>گزارش فعالیت</span>
+  </a>
+  <a class="{{ 'active' if active_tab == 'account' else '' }}" href="/admin/account">
+    {{ icon('shield') }}<span>حساب مدیر</span>
+  </a>
+</nav>

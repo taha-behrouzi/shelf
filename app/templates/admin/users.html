@@ -1,0 +1,126 @@
+{% extends 'base.html' %}
+{% from '_icons.html' import icon %}
+{% block title %}مدیریت کاربران | شلف{% endblock %}
+{% block content %}
+{% set active_tab = 'users' %}
+<section class="section admin-section">
+  <div class="page-head admin-page-head">
+    <div>
+      <span class="eyebrow">{{ icon('user') }} مدیریت داخلی</span>
+      <h1>کاربران</h1>
+      <p class="page-lead">حساب فروشندگان را بررسی، جست‌وجو و در صورت نیاز فعال یا غیرفعال کن.</p>
+    </div>
+    <div class="actions admin-head-actions">
+      <a class="btn ghost small" href="/admin/users">{{ icon('filter') }}<span>پاک کردن فیلترها</span></a>
+    </div>
+  </div>
+
+  {% include 'admin/_tabs.html' %}
+
+  <form class="admin-filters" method="get">
+    <div class="filter-field filter-search">
+      <label for="q">جست‌وجو</label>
+      <div class="input-icon">
+        {{ icon('search') }}
+        <input id="q" name="q" value="{{ q }}" placeholder="نام، شناسه اینستاگرام یا ایمیل...">
+      </div>
+    </div>
+    <div class="filter-field">
+      <label for="role">نقش</label>
+      <select id="role" name="role">
+        <option value="">همه نقش‌ها</option>
+        <option value="seller" {% if role == 'seller' %}selected{% endif %}>فروشنده</option>
+        <option value="admin" {% if role == 'admin' %}selected{% endif %}>مدیر</option>
+      </select>
+    </div>
+    <div class="filter-field">
+      <label for="status">وضعیت</label>
+      <select id="status" name="status">
+        <option value="">همه وضعیت‌ها</option>
+        <option value="active" {% if status == 'active' %}selected{% endif %}>فعال</option>
+        <option value="disabled" {% if status == 'disabled' %}selected{% endif %}>غیرفعال</option>
+      </select>
+    </div>
+    <div class="filter-submit">
+      <button class="btn" type="submit">{{ icon('filter') }}<span>اعمال فیلتر</span></button>
+    </div>
+  </form>
+
+  <p class="admin-warning-note">
+    {{ icon('alert') }}
+    <span>غیرفعال‌سازی فروشنده، نشست‌های فعال او را می‌بندد و فروشگاهش را از دسترس عمومی خارج می‌کند. با فعال‌سازی مجدد، فروشگاه به‌صورت خودکار عمومی نمی‌شود و باید از بخش فروشگاه‌ها نمایش داده شود.</span>
+  </p>
+
+  <div class="results-bar">
+    <span class="eyebrow">نتیجه‌ها</span>
+    <span class="result-query">{{ total }} کاربر</span>
+  </div>
+
+  {% if users %}
+  <div class="admin-table-wrap">
+    <table class="admin-table admin-users-table">
+      <thead>
+        <tr><th>کاربر</th><th>نقش</th><th>وضعیت</th><th>فروشگاه</th><th>آخرین ورود</th><th>عضویت</th><th>عملیات</th></tr>
+      </thead>
+      <tbody>
+        {% for u in users %}
+        <tr>
+          <td>
+            <span class="cell-main">{{ u.full_name }}</span>
+            {% if u.instagram_handle or u.email %}
+            <span class="cell-sub" dir="ltr">{% if u.instagram_handle %}@{{ u.instagram_handle }}{% endif %}{% if u.instagram_handle and u.email %} · {% endif %}{{ u.email or '' }}</span>
+            {% else %}
+            <span class="cell-sub">—</span>
+            {% endif %}
+          </td>
+          <td><span class="badge {{ 'badge-pro' if u.role == 'admin' else 'badge-free' }}">{{ 'مدیر' if u.role == 'admin' else 'فروشنده' }}</span></td>
+          <td><span class="badge {{ 'badge-active' if u.is_active else 'badge-disabled' }}">{{ 'فعال' if u.is_active else 'غیرفعال' }}</span></td>
+          <td>
+            {% if u.store %}
+            <a class="table-link" href="/admin/stores/{{ u.store.id }}">{{ u.store.name }}</a>
+            <span class="cell-sub" dir="ltr">{{ u.store.slug }}</span>
+            {% else %}
+            <span class="muted">—</span>
+            {% endif %}
+          </td>
+          <td><bdi dir="ltr">{{ u.last_login_at.strftime('%Y-%m-%d %H:%M') if u.last_login_at else '—' }}</bdi></td>
+          <td><bdi dir="ltr">{{ u.created_at.strftime('%Y-%m-%d') if u.created_at else '—' }}</bdi></td>
+          <td>
+            {% if u.role == 'admin' %}
+            <span class="muted action-note">حساب مدیر</span>
+            {% else %}
+            <form class="inline" method="post" action="/admin/users/{{ u.id }}/active">
+              <input type="hidden" name="csrf" value="{{ csrf }}">
+              <input type="hidden" name="next" value="/admin/users">
+              {% if u.is_active %}
+              <input type="hidden" name="action" value="deactivate">
+              <button class="btn small danger-btn" type="submit">{{ icon('lock') }}<span>غیرفعال‌سازی</span></button>
+              {% else %}
+              <input type="hidden" name="action" value="activate">
+              <button class="btn small" type="submit">{{ icon('check') }}<span>فعال‌سازی</span></button>
+              {% endif %}
+            </form>
+            {% endif %}
+          </td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  {% else %}
+  <div class="empty-state">
+    {{ icon('user') }}
+    <p>کاربری با این فیلترها پیدا نشد.</p>
+    <a class="btn ghost small" href="/admin/users">{{ icon('filter') }}<span>پاک کردن فیلترها</span></a>
+  </div>
+  {% endif %}
+
+  {% if pages > 1 %}
+  <nav class="pagination" aria-label="صفحه‌بندی">
+    {% for n in range(1, pages + 1) %}
+      <a href="?{{ pagination_query }}{% if pagination_query %}&{% endif %}page_num={{ n }}" {% if n == page_num %}aria-current="page"{% endif %}>{{ n }}</a>
+    {% endfor %}
+  </nav>
+  {% endif %}
+</section>
+{% endblock %}

@@ -1,1 +1,24 @@
-{% extends 'base.html' %}{% block content %}<section class="auth wide"><span class="eyebrow">راه‌اندازی فروشگاه</span><h1>اطلاعات ویترینت رو کامل کن</h1><form class="panel" method="post"><input type="hidden" name="csrf" value="{{ csrf }}"><label>نام فروشگاه<input name="name" required maxlength="120" value="{{ store.name }}"></label><label>توضیحات کوتاه<textarea name="description" maxlength="2000" rows="3">{{ store.description or '' }}</textarea></label><label>نشانی انگلیسی فروشگاه<input name="slug" dir="ltr" required minlength="3" maxlength="63" value="{{ store.slug }}"></label><label>دسته‌بندی اصلی<select name="category_id">{% for c in categories %}<option value="{{ c.id }}">{{ c.name_fa }}</option>{% endfor %}</select></label><button class="btn">انتشار ویترین</button></form><p class="muted">پس از تکمیل، نشانی فروشگاه در نسخه MVP قابل تغییر نیست.</p></section>{% endblock %}
+{% extends 'base.html' %}
+{% from '_icons.html' import icon %}
+{% block content %}
+<section class="section form-section">
+  <div class="form-header">
+    <span class="eyebrow">{{ icon('store') }} راه‌اندازی فروشگاه</span>
+    <h1>اطلاعات ویترینت رو کامل کن</h1>
+    <p class="page-lead">مشخصات فروشگاه را تنظیم کن تا ویترینت برای مشتری‌ها منتشر شود.</p>
+  </div>
+  <form class="form-card narrow-form" method="post">
+    <input type="hidden" name="csrf" value="{{ csrf }}">
+    <div class="form-grid">
+      <label class="field full"><span>نام فروشگاه</span><input name="name" required maxlength="120" value="{{ store.name }}"></label>
+      <label class="field full"><span>توضیحات کوتاه</span><textarea name="description" maxlength="2000" rows="3">{{ store.description or '' }}</textarea></label>
+      <label class="field"><span>نشانی انگلیسی فروشگاه</span><input name="slug" dir="ltr" required minlength="3" maxlength="63" value="{{ store.slug }}"></label>
+      <label class="field"><span>دسته‌بندی اصلی</span><select name="category_id">{% for c in categories %}<option value="{{ c.id }}">{{ c.name_fa }}</option>{% endfor %}</select></label>
+    </div>
+    <div class="form-actions">
+      <p class="muted small-note">پس از تکمیل، نشانی فروشگاه در نسخه MVP قابل تغییر نیست.</p>
+      <button class="btn" type="submit">{{ icon('check') }}<span>انتشار ویترین</span></button>
+    </div>
+  </form>
+</section>
+{% endblock %}

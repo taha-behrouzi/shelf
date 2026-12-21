@@ -1,1 +1,31 @@
-{% extends 'base.html' %}{% block content %}<section class="auth"><span class="eyebrow">خوش برگشتی</span><h1>ورود به شلف</h1><form class="panel" method="post"><label>شناسه اینستاگرام یا ایمیل مدیر<input name="identifier" dir="auto" required></label><label>رمز عبور<input type="password" name="password" required></label><button class="btn">ورود</button></form><p>هنوز فروشگاه نداری؟ <a href="/signup">ثبت‌نام کن</a></p></section>{% endblock %}
+{% extends 'base.html' %}
+{% from '_icons.html' import icon %}
+{% block content %}
+<section class="auth-layout">
+  <div class="auth-poster" aria-hidden="true">
+    <div class="auth-disc"></div>
+    <div class="auth-poster-box"></div>
+    <div class="auth-poster-top">
+      <span class="auth-poster-brand">SHELF<span>®</span></span>
+      <span class="auth-poster-meta">CATALOG / INQUIRY</span>
+    </div>
+    <div class="auth-poster-copy">خوش برگشتی.<span class="light-text">ویترینت منتظر توست.</span></div>
+    <div class="auth-poster-bottom">EST. 2026 — RTL UI</div>
+  </div>
+  <div class="auth-panel">
+    <div class="auth-head">
+      <span class="eyebrow">{{ icon('login') }} خوش برگشتی</span>
+      <h1>ورود به شلف</h1>
+      <p>برای مدیریت ویترین و درخواست‌ها وارد حساب خود شو.</p>
+    </div>
+    <form class="auth-form" method="post">
+      <input type="hidden" name="csrf" value="{{ anon_csrf }}">
+      <label class="field"><span>شناسه اینستاگرام یا ایمیل مدیر</span><input name="identifier" dir="auto" required></label>
+      <label class="field"><span>رمز عبور</span><input type="password" name="password" required></label>
+      <div class="hp"><label>Website<input name="website" tabindex="-1" autocomplete="off"></label></div>
+      <button class="btn full" type="submit">{{ icon('login') }}<span>ورود</span>{{ icon('arrow-left') }}</button>
+    </form>
+    <p class="auth-alt">هنوز فروشگاه نداری؟ <a href="/signup">ثبت‌نام کن</a></p>
+  </div>
+</section>
+{% endblock %}
