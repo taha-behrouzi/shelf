@@ -65,9 +65,7 @@ def admin_next(raw: str, fallback: str = "/admin") -> str:
     return fallback
 
 
-def as_utc(value: datetime | None) -> datetime | None:
-    if value is None:
-        return None
+def as_utc(value: datetime) -> datetime:
     return value if value.tzinfo else value.replace(tzinfo=timezone.utc)
 
 
@@ -163,19 +161,18 @@ async def security_and_session(request: Request, call_next):
         with Session(engine) as db:
             s = db.scalar(select(AuthSession).where(AuthSession.token_hash == digest(raw)))
             now = datetime.now(timezone.utc)
-            valid = (
+            if (
                 s is not None
                 and s.revoked_at is None
-                and s.expires_at.replace(tzinfo=timezone.utc) > now
-                and s.last_seen_at.replace(tzinfo=timezone.utc) > now - timedelta(minutes=30)
-            )
-            if valid:
+                and as_utc(s.expires_at) > now
+                and as_utc(s.last_seen_at) > now - timedelta(minutes=30)
+            ):
                 u = db.get(User, s.user_id)
                 if u and u.is_active:
                     request.state.user = u
                     request.state.auth_session = s
                     request.state.csrf = session_csrf(s.token_hash)
-                    if (now - s.last_seen_at.replace(tzinfo=timezone.utc)).total_seconds() > 60:
+                    if (now - as_utc(s.last_seen_at)).total_seconds() > 60:
                         s.last_seen_at = now
                         db.commit()
                         db.refresh(s)
@@ -297,7 +294,7 @@ def active_subscription(db, store, commit=True):
         .order_by(Subscription.id.desc())
     )
     changed = False
-    if sub and sub.plan == "pro" and sub.ends_at and sub.ends_at.replace(tzinfo=timezone.utc) <= now:
+    if sub and sub.plan == "pro" and sub.ends_at and as_utc(sub.ends_at) <= now:
         sub.status = "expired"
         db.flush()
         sub = Subscription(store_id=store.id, plan="free", status="active", starts_at=now, product_limit=10)
@@ -333,7 +330,10 @@ def save_image(upload: UploadFile):
             im = Image.open(io.BytesIO(raw))
             if im.width > 4000 or im.height > 4000 or im.width * im.height > 16_000_000:
                 raise ValueError("ابعاد تصویر بیش از حد مجاز است.")
-            im = ImageOps.exif_transpose(im)
+            transposed = ImageOps.exif_transpose(im)
+            if transposed is None:
+                raise ValueError("فایل تصویر معتبر نیست.")
+            im = transposed
             im.load()
             if im.width > 4000 or im.height > 4000 or im.width * im.height > 16_000_000:
                 raise ValueError("ابعاد تصویر بیش از حد مجاز است.")
@@ -491,7 +491,8 @@ def login(
     user.last_login_at = datetime.now(timezone.utc)
     db.commit()
     dest = "/admin" if user.role == "admin" else "/seller/dashboard"
-    if user.role == "seller" and not user.store.onboarding_completed_at:
+    store = user.store
+    if user.role == "seller" and store is not None and not store.onboarding_completed_at:
         dest = "/seller/onboarding"
     resp = RedirectResponse(dest, 303)
     resp.set_cookie(
@@ -504,9 +505,13 @@ def login(
 @app.post("/logout")
 def logout(request: Request, csrf: str = Form(...), db: Session = Depends(get_db)):
     check_csrf(request, csrf)
-    s = db.get(AuthSession, request.state.auth_session.id)
-    s.revoked_at = datetime.now(timezone.utc)
-    db.commit()
+    session_state = request.state.auth_session
+    if not session_state:
+        raise HTTPException(403, "درخواست نامعتبر است.")
+    s = db.get(AuthSession, session_state.id)
+    if s is not None and s.revoked_at is None:
+        s.revoked_at = datetime.now(timezone.utc)
+        db.commit()
     resp = RedirectResponse("/", 303)
     resp.delete_cookie("shelf_session", path="/")
     return resp
@@ -922,11 +927,13 @@ def admin_stores(
             Subscription.store_id.in_(ids), Subscription.status == "active"
         )).all():
             subs[sub.store_id] = sub
-        prod_counts = dict(db.execute(
-            select(Product.store_id, func.count(Product.id)).where(
-                Product.store_id.in_(ids), Product.is_active == True
-            ).group_by(Product.store_id)
-        ).all())
+        prod_counts = {
+            store_id: count for store_id, count in db.execute(
+                select(Product.store_id, func.count(Product.id)).where(
+                    Product.store_id.in_(ids), Product.is_active == True
+                ).group_by(Product.store_id)
+            ).all()
+        }
         for store_id, total_count, new_count in db.execute(
             select(Inquiry.store_id, func.count(Inquiry.id), func.count(Inquiry.id).filter(Inquiry.status == "new"))
             .where(Inquiry.store_id.in_(ids)).group_by(Inquiry.store_id)
@@ -939,7 +946,7 @@ def admin_stores(
         is_pro = subscription_is_pro(sub, now)
         inq_total, inq_new = inq_counts.get(store.id, (0, 0))
         ends_label = None
-        if is_pro:
+        if is_pro and sub is not None:
             ends_label = as_utc(sub.ends_at).strftime("%Y-%m-%d") if sub.ends_at else "نامحدود"
         cards.append({
             "store": store, "sub": sub, "pro": is_pro, "ends_label": ends_label,
@@ -991,12 +998,18 @@ def admin_store_detail(
         )).order_by(AuditLog.created_at.desc(), AuditLog.id.desc()).limit(10)
     ).all()
     logs = [{"log": log, "actor": actor} for log, actor in log_rows]
+    ends_label = None
+    if is_pro:
+        if current_sub is not None and current_sub.ends_at is not None:
+            ends_label = as_utc(current_sub.ends_at).strftime("%Y-%m-%d %H:%M")
+        else:
+            ends_label = "نامحدود"
     return page(
         request, "admin/store_detail.html", store=store, owner_active=store.owner.is_active,
         onboarded=store.onboarding_completed_at is not None,
         public=bool(store.is_public and store.onboarding_completed_at and store.owner.is_active),
         current_sub=current_sub, is_pro=is_pro, subscriptions=subscriptions,
-        ends_label=(as_utc(current_sub.ends_at).strftime("%Y-%m-%d %H:%M") if is_pro and current_sub and current_sub.ends_at else ("نامحدود" if is_pro else None)),
+        ends_label=ends_label,
         ends_input=ends_at_input(current_sub, now), products=products,
         active_products=active_products, inquiry_counts=inquiry_counts,
         inquiry_total=sum(inquiry_counts.values()), logs=logs, action_labels=AUDIT_LABELS,
@@ -1260,11 +1273,13 @@ def inquire(
         Store.slug == slug, Store.is_public == True,
         Store.onboarding_completed_at.is_not(None), User.is_active == True,
     ))
+    if not store:
+        raise HTTPException(404)
     p = db.scalar(
         select(Product).where(
             Product.id == product_id, Product.store_id == store.id, Product.is_active == True
         )
-    ) if store else None
+    )
     if not p:
         raise HTTPException(404)
     email_value = email.strip()
