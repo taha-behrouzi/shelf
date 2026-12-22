@@ -1,9 +1,11 @@
 from datetime import datetime, timedelta, timezone
-from pathlib import Path
+from pathlib import Path as FilePath
 from urllib.parse import urlsplit, urlencode
-import re, secrets, hashlib, io, os, logging, time, warnings
-from fastapi import FastAPI, Request, Depends, Form, UploadFile, File, HTTPException
-from fastapi.responses import HTMLResponse, RedirectResponse, FileResponse
+import re, secrets, hashlib, io, os, logging, time, warnings, ipaddress
+from fastapi import FastAPI, Request, Depends, Form, UploadFile, File, HTTPException, Path
+from fastapi.exceptions import RequestValidationError
+from fastapi.responses import HTMLResponse, RedirectResponse, FileResponse, JSONResponse, PlainTextResponse
+from starlette.concurrency import run_in_threadpool
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 from sqlalchemy.orm import Session, joinedload
@@ -17,16 +19,22 @@ from app.models import (
 )
 from app.security import (
     hash_password, verify_password, token, digest, csrf_hash, csrf_valid,
-    session_csrf, session_csrf_valid, new_anon_csrf, valid_signed_csrf
+    session_csrf, session_csrf_valid, new_anon_csrf, valid_signed_csrf,
+    constant_time_equals, DUMMY_PASSWORD_HASH,
 )
 from app.config import settings
 from app.logging_config import configure_logging
 
 logger = configure_logging()
 
-app = FastAPI(title="Shelf", docs_url=None if settings.app_env == "production" else "/docs", redoc_url=None)
-BASE = Path(__file__).parent
-MEDIA = Path(settings.media_root)
+app = FastAPI(
+    title="Shelf",
+    docs_url=None if settings.app_env == "production" else "/docs",
+    redoc_url=None,
+    openapi_url=None if settings.app_env == "production" else "/openapi.json",
+)
+BASE = FilePath(__file__).parent
+MEDIA = FilePath(settings.media_root)
 MEDIA.mkdir(parents=True, exist_ok=True)
 Image.MAX_IMAGE_PIXELS = 16_000_000
 templates = Jinja2Templates(directory=str(BASE / "templates"))
@@ -38,8 +46,53 @@ CATEGORIES = [
 ]
 RESERVED = {
     "admin", "api", "catalog", "login", "logout", "signup", "seller", "static", "media",
-    "healthz", "health", "privacy", "terms", "robots.txt",
+    "healthz", "health", "privacy", "terms", "robots.txt", "docs", "redoc", "openapi.json",
 }
+MAX_SEARCH_LENGTH = 120
+MAX_PRICE_TOMAN = 1_000_000_000_000_000
+MAX_PASSWORD_LENGTH = 256
+DB_ID_MAX = 9_223_372_036_854_775_807
+CATEGORY_ID_MAX = 2_147_483_647
+MAX_REQUEST_BYTES = 12 * 1024 * 1024
+ALLOWED_IMAGE_FORMATS = {"JPEG", "PNG", "WEBP"}
+
+
+class ImageValidationError(ValueError):
+    pass
+
+
+class BodySizeLimitMiddleware:
+    """Enforce a hard cap on actual request body bytes, even without Content-Length."""
+
+    def __init__(self, app, max_bytes: int):
+        self.app = app
+        self.max_bytes = max_bytes
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] != "http":
+            await self.app(scope, receive, send)
+            return
+        received = 0
+
+        async def limited_receive():
+            nonlocal received
+            message = await receive()
+            if message["type"] == "http.request":
+                received += len(message.get("body", b""))
+                if received > self.max_bytes:
+                    raise HTTPException(413, "درخواست بسیار بزرگ است.")
+            return message
+
+        await self.app(scope, limited_receive, send)
+
+
+# Must be registered before @app.middleware so the security middleware wraps it
+# and still adds hardened headers / cache rules to every response.
+app.add_middleware(BodySizeLimitMiddleware, max_bytes=MAX_REQUEST_BYTES)
+
+
+def valid_category_id(value: int) -> bool:
+    return 1 <= value <= CATEGORY_ID_MAX
 
 ADMIN_NOTICES = {
     "plan": "پلن فروشگاه به‌روزرسانی شد.",
@@ -59,8 +112,10 @@ AUDIT_LABELS = {
 
 def admin_next(raw: str, fallback: str = "/admin") -> str:
     path = (raw or "").strip()
+    if len(path) > 40:
+        return fallback
     allowed = {"/admin", "/admin/stores", "/admin/users", "/admin/audit", "/admin/account"}
-    if path in allowed or re.fullmatch(r"/admin/stores/\d+", path):
+    if path in allowed or re.fullmatch(r"/admin/stores/[1-9]\d{0,18}", path):
         return path
     return fallback
 
@@ -94,28 +149,54 @@ def seed_categories():
 
 
 def client_ip(request: Request) -> str:
-    return request.client.host if request.client else "unknown"
+    raw = (request.client.host if request.client else "").strip()
+    # Reject IPv6 scope IDs (which can contain arbitrary attacker-controlled text)
+    # and any non-IP peer value before using the address in keys or logs.
+    if not raw or len(raw) > 64 or "%" in raw:
+        return "unknown"
+    try:
+        return str(ipaddress.ip_address(raw))
+    except ValueError:
+        return "unknown"
 
 
-def allowed_origins(request: Request) -> set[str]:
-    origins = set()
-    for raw in (str(request.base_url), settings.public_base_url):
-        if not raw:
-            continue
+def canonical_origin(raw: str) -> str | None:
+    raw = raw.strip()
+    if (
+        not raw or len(raw) > 512 or "\\" in raw
+        or any(ch.isspace() or ord(ch) < 32 or ord(ch) == 127 for ch in raw)
+    ):
+        return None
+    try:
         parsed = urlsplit(raw)
-        if parsed.scheme in {"http", "https"} and parsed.netloc:
-            origins.add(f"{parsed.scheme}://{parsed.netloc}".lower())
-    return origins
+        scheme = parsed.scheme.lower()
+        if (
+            scheme not in {"http", "https"} or not parsed.hostname
+            or parsed.username is not None or parsed.password is not None
+        ):
+            return None
+        port = parsed.port
+    except ValueError:
+        return None
+    default_port = 443 if scheme == "https" else 80
+    host = parsed.hostname.lower()
+    if ":" in host:
+        host = f"[{host}]"
+    netloc = host if port in (None, default_port) else f"{host}:{port}"
+    return f"{scheme}://{netloc}"
+
+
+def allowed_origins() -> set[str]:
+    origin = canonical_origin(settings.public_base_url)
+    return {origin} if origin else set()
 
 
 def origin_valid(request: Request) -> bool:
     source = request.headers.get("origin") or request.headers.get("referer")
     if not source:
         return False
-    parsed = urlsplit(source)
-    if parsed.scheme not in {"http", "https"} or not parsed.netloc:
-        return False
-    return f"{parsed.scheme}://{parsed.netloc}".lower() in allowed_origins(request)
+    origin = canonical_origin(source)
+    return origin is not None and origin in allowed_origins()
 
 
 def enforce_rate_limit(db: Session, request: Request, scope: str, limit: int, window_seconds: int, identity: str = ""):
@@ -148,66 +229,103 @@ def enforce_rate_limit(db: Session, request: Request, scope: str, limit: int, wi
 async def security_and_session(request: Request, call_next):
     start = time.perf_counter()
     request_id = request.headers.get("x-request-id", "")
-    if not re.fullmatch(r"[A-Za-z0-9._-]{1,64}", request_id):
+    if len(request_id) > 64 or not re.fullmatch(r"[A-Za-z0-9._-]{1,64}", request_id):
         request_id = secrets.token_hex(12)
     request.state.request_id = request_id
     request.state.user = None
     request.state.auth_session = None
     request.state.csrf = ""
+    request.state.anon_csrf = ""
+    request.state.session_rotated = False
     clear_session_cookie = False
-
-    raw = request.cookies.get("shelf_session")
-    if raw:
-        with Session(engine) as db:
-            s = db.scalar(select(AuthSession).where(AuthSession.token_hash == digest(raw)))
-            now = datetime.now(timezone.utc)
-            if (
-                s is not None
-                and s.revoked_at is None
-                and as_utc(s.expires_at) > now
-                and as_utc(s.last_seen_at) > now - timedelta(minutes=30)
-            ):
-                u = db.get(User, s.user_id)
-                if u and u.is_active:
-                    request.state.user = u
-                    request.state.auth_session = s
-                    request.state.csrf = session_csrf(s.token_hash)
-                    if (now - as_utc(s.last_seen_at)).total_seconds() > 60:
-                        s.last_seen_at = now
-                        db.commit()
-                        db.refresh(s)
-                        db.refresh(u)
-                else:
-                    clear_session_cookie = True
-            else:
-                clear_session_cookie = True
-
-    raw_anon = request.cookies.get("shelf_anon_csrf", "")
     new_anon = False
-    if not valid_signed_csrf(raw_anon):
-        raw_anon = new_anon_csrf()
-        new_anon = True
-    request.state.anon_csrf = raw_anon
+    raw_anon = ""
 
-    try:
-        response = await call_next(request)
-    except Exception:
-        logger.exception(
-            "request_failed",
-            extra={"request_id": request_id, "method": request.method, "path": request.url.path, "client_ip": client_ip(request)},
-        )
-        raise
+    content_length = request.headers.get("content-length", "")
+    too_large = False
+    if content_length:
+        if len(content_length) > 18:
+            too_large = True
+        else:
+            try:
+                too_large = int(content_length) > MAX_REQUEST_BYTES
+            except ValueError:
+                too_large = False
+
+    if too_large:
+        response = PlainTextResponse("درخواست بسیار بزرگ است.", status_code=413)
+    else:
+        raw = request.cookies.get("shelf_session", "")
+        if raw:
+            if len(raw) > 128:
+                clear_session_cookie = True
+            else:
+                with Session(engine) as db:
+                    s = db.scalar(select(AuthSession).where(AuthSession.token_hash == digest(raw)))
+                    now = datetime.now(timezone.utc)
+                    if (
+                        s is not None
+                        and s.revoked_at is None
+                        and as_utc(s.expires_at) > now
+                        and as_utc(s.last_seen_at) > now - timedelta(minutes=30)
+                    ):
+                        u = db.get(User, s.user_id)
+                        if u and u.is_active:
+                            request.state.user = u
+                            request.state.auth_session = s
+                            request.state.csrf = session_csrf(s.token_hash)
+                            if (now - as_utc(s.last_seen_at)).total_seconds() > 60:
+                                s.last_seen_at = now
+                                db.commit()
+                                db.refresh(s)
+                                db.refresh(u)
+                        else:
+                            clear_session_cookie = True
+                    else:
+                        clear_session_cookie = True
+
+        raw_anon = request.cookies.get("shelf_anon_csrf", "")
+        if not valid_signed_csrf(raw_anon):
+            raw_anon = new_anon_csrf()
+            new_anon = True
+        request.state.anon_csrf = raw_anon
+
+        try:
+            response = await call_next(request)
+        except Exception:
+            logger.exception(
+                "request_failed",
+                extra={"request_id": request_id, "method": request.method, "path": request.url.path, "client_ip": client_ip(request)},
+            )
+            response = PlainTextResponse("خطای داخلی سرور.", status_code=500)
 
     response.headers["X-Content-Type-Options"] = "nosniff"
     response.headers["Referrer-Policy"] = "strict-origin-when-cross-origin"
     response.headers["X-Frame-Options"] = "DENY"
+    response.headers["Permissions-Policy"] = "camera=(), microphone=(), geolocation=()"
+    response.headers["Cross-Origin-Resource-Policy"] = "same-origin"
+    response.headers["Cross-Origin-Opener-Policy"] = "same-origin"
+    response.headers["X-Permitted-Cross-Domain-Policies"] = "none"
     response.headers["Content-Security-Policy"] = (
         "default-src 'self'; img-src 'self' data:; style-src 'self'; script-src 'self'; "
-        "base-uri 'self'; form-action 'self'; frame-ancestors 'none'"
+        "object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'"
     )
+    if settings.cookie_secure:
+        response.headers["Strict-Transport-Security"] = "max-age=31536000"
     response.headers["X-Request-ID"] = request_id
-    if clear_session_cookie:
-        response.delete_cookie("shelf_session", path="/")
+    path = request.url.path
+    private_path = path.startswith(("/admin", "/seller")) or path in {"/login", "/signup", "/logout"}
+    if private_path:
+        response.headers.setdefault("X-Robots-Tag", "noindex, nofollow")
+    content_type = response.headers.get("content-type", "").split(";", 1)[0].strip().lower()
+    if "cache-control" not in response.headers and (
+        private_path or request.state.user is not None or content_type == "text/html"
+    ):
+        response.headers["Cache-Control"] = "no-store"
+    if clear_session_cookie and not request.state.session_rotated:
+        response.delete_cookie(
+            "shelf_session", path="/", secure=settings.cookie_secure, httponly=True, samesite="lax"
+        )
     if new_anon:
         response.set_cookie(
             "shelf_anon_csrf", raw_anon, httponly=True, secure=settings.cookie_secure,
@@ -227,12 +345,18 @@ async def security_and_session(request: Request, call_next):
     return response
 
 
+@app.exception_handler(RequestValidationError)
+async def validation_error_handler(request: Request, exc: RequestValidationError):
+    return JSONResponse({"detail": "درخواست نامعتبر است."}, status_code=422)
+
+
 def ctx(request, **kw):
     return {
         "request": request,
         "user": getattr(request.state, "user", None),
         "csrf": getattr(request.state, "csrf", ""),
         "anon_csrf": getattr(request.state, "anon_csrf", ""),
+        "public_base_url": settings.public_base_url.rstrip("/"),
         **kw,
     }
 
@@ -252,16 +376,16 @@ def require_admin(request: Request):
 
 def check_csrf(request: Request, value: str):
     s = request.state.auth_session
-    if not s or not session_csrf_valid(value, s.token_hash) or not origin_valid(request):
+    if not s or len(value) != 64 or not session_csrf_valid(value, s.token_hash) or not origin_valid(request):
         raise HTTPException(403, "درخواست نامعتبر است.")
 
 
 def check_anon_csrf(request: Request, value: str):
     cookie = request.cookies.get("shelf_anon_csrf", "")
     if (
-        not value
-        or not cookie
-        or not secrets.compare_digest(cookie, value)
+        not value or len(value) > 256
+        or not cookie or len(cookie) > 256
+        or not constant_time_equals(cookie, value)
         or not valid_signed_csrf(value)
         or not origin_valid(request)
     ):
@@ -284,6 +408,30 @@ def slugify(v):
     v = v.strip().lower()
     v = re.sub(r"[^a-z0-9-]+", "-", v)
     return re.sub(r"-+", "-", v).strip("-")
+
+
+def unique_store_slug(db: Session, store_name: str) -> str:
+    base = slugify(store_name)[:63].strip("-")
+    if not base:
+        base = "store"
+    elif len(base) < 3:
+        base = f"{base}-store"
+    slug = base
+    suffix_num = 2
+    while slug in RESERVED or db.scalar(select(Store.id).where(Store.slug == slug)):
+        suffix = f"-{suffix_num}"
+        slug = f"{base[:63 - len(suffix)].rstrip('-')}{suffix}"
+        suffix_num += 1
+        if suffix_num > 10_000:
+            raise HTTPException(409, "امکان ساخت نشانی یکتا برای فروشگاه وجود ندارد.")
+    return slug
+
+
+def lock_active_seller(db: Session, user: User):
+    if db.scalar(
+        select(User.id).where(User.id == user.id, User.is_active == True).with_for_update()
+    ) is None:
+        raise HTTPException(404)
 
 
 def active_subscription(db, store, commit=True):
@@ -321,36 +469,58 @@ def owner_store(db, user):
 def save_image(upload: UploadFile):
     raw = upload.file.read(2 * 1024 * 1024 + 1)
     if not raw or len(raw) > 2 * 1024 * 1024:
-        raise ValueError("تصویر باید حداکثر ۲ مگابایت باشد.")
+        raise ImageValidationError("تصویر باید حداکثر ۲ مگابایت باشد.")
     try:
         with warnings.catch_warnings():
             warnings.simplefilter("error", Image.DecompressionBombWarning)
-            im = Image.open(io.BytesIO(raw))
-            im.verify()
-            im = Image.open(io.BytesIO(raw))
-            if im.width > 4000 or im.height > 4000 or im.width * im.height > 16_000_000:
-                raise ValueError("ابعاد تصویر بیش از حد مجاز است.")
-            transposed = ImageOps.exif_transpose(im)
-            if transposed is None:
-                raise ValueError("فایل تصویر معتبر نیست.")
-            im = transposed
-            im.load()
-            if im.width > 4000 or im.height > 4000 or im.width * im.height > 16_000_000:
-                raise ValueError("ابعاد تصویر بیش از حد مجاز است.")
-            im = im.convert("RGB")
-            im.thumbnail((1800, 1800))
-            out = io.BytesIO()
-            im.save(out, format="WEBP", quality=84, method=5)
-            data = out.getvalue()
+            with Image.open(io.BytesIO(raw)) as probe:
+                if (probe.format or "").upper() not in ALLOWED_IMAGE_FORMATS:
+                    raise ImageValidationError("نوع فایل تصویر مجاز نیست.")
+                probe.verify()
+            with Image.open(io.BytesIO(raw)) as source:
+                if (source.format or "").upper() not in ALLOWED_IMAGE_FORMATS:
+                    raise ImageValidationError("نوع فایل تصویر مجاز نیست.")
+                if source.width > 4000 or source.height > 4000 or source.width * source.height > 16_000_000:
+                    raise ImageValidationError("ابعاد تصویر بیش از حد مجاز است.")
+                transposed = ImageOps.exif_transpose(source)
+                if transposed is None:
+                    raise ImageValidationError("فایل تصویر معتبر نیست.")
+                converted = None
+                try:
+                    transposed.load()
+                    if transposed.width > 4000 or transposed.height > 4000 or transposed.width * transposed.height > 16_000_000:
+                        raise ImageValidationError("ابعاد تصویر بیش از حد مجاز است.")
+                    converted = transposed.convert("RGB")
+                    converted.thumbnail((1800, 1800))
+                    out = io.BytesIO()
+                    converted.save(out, format="WEBP", quality=84, method=5)
+                    data = out.getvalue()
+                finally:
+                    if converted is not None:
+                        converted.close()
+                    if transposed is not source:
+                        transposed.close()
         if len(data) > 2 * 1024 * 1024:
-            raise ValueError("حجم تصویر پردازش‌شده بیش از حد مجاز است.")
-    except ValueError:
+            raise ImageValidationError("حجم تصویر پردازش‌شده بیش از حد مجاز است.")
+    except ImageValidationError:
         raise
-    except (UnidentifiedImageError, OSError, Image.DecompressionBombError, Image.DecompressionBombWarning):
-        raise ValueError("فایل تصویر معتبر نیست.")
-    key = secrets.token_hex(24) + ".webp"
-    (MEDIA / key).write_bytes(data)
-    return key, len(data)
+    except Exception:
+        raise ImageValidationError("فایل تصویر معتبر نیست.")
+    for _ in range(3):
+        key = secrets.token_hex(24) + ".webp"
+        path = MEDIA / key
+        try:
+            fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        except FileExistsError:
+            continue
+        try:
+            with os.fdopen(fd, "wb") as handle:
+                handle.write(data)
+        except Exception:
+            path.unlink(missing_ok=True)
+            raise
+        return key, len(data)
+    raise OSError("امکان ذخیره فایل تصویر وجود ندارد.")
 
 
 def page(request, name, **kw):
@@ -429,7 +599,8 @@ def signup(
     if (
         len(name) < 2 or len(name) > 120 or len(handle) < 2 or len(handle) > 60
         or not re.fullmatch(r"[a-z0-9._]+", handle) or len(store_name) < 2 or len(store_name) > 120
-        or len(password) < 8 or password != password_confirm
+        or len(password) < 8 or len(password) > MAX_PASSWORD_LENGTH
+        or len(password_confirm) > MAX_PASSWORD_LENGTH or password != password_confirm
     ):
         return page(request, "auth/signup.html", error="اطلاعات واردشده معتبر نیست یا رمزها یکسان نیستند.")
     if db.scalar(select(User).where(func.lower(User.instagram_handle) == handle)):
@@ -438,12 +609,7 @@ def signup(
         user = User(full_name=name, instagram_handle=handle, password_hash=hash_password(password), role="seller")
         db.add(user)
         db.flush()
-        slug = slugify(store_name) or "store"
-        base = slug
-        i = 2
-        while slug in RESERVED or db.scalar(select(Store.id).where(Store.slug == slug)):
-            slug = f"{base}-{i}"
-            i += 1
+        slug = unique_store_slug(db, store_name)
         store = Store(owner_user_id=user.id, name=store_name, slug=slug, is_public=False)
         db.add(store)
         db.flush()
@@ -454,6 +620,7 @@ def signup(
         db.rollback()
         return page(request, "auth/signup.html", error="این شناسه اینستاگرام قبلاً ثبت شده است.")
     resp = RedirectResponse("/seller/onboarding", 303)
+    request.state.session_rotated = True
     resp.set_cookie(
         "shelf_session", raw, httponly=True, secure=settings.cookie_secure,
         samesite="lax", max_age=43200, path="/"
@@ -476,13 +643,25 @@ def login(
         raise HTTPException(403, "درخواست نامعتبر است.")
     ident = identifier.strip().lower().removeprefix("@")
     enforce_rate_limit(db, request, "login", 10, 900)
-    enforce_rate_limit(db, request, "login-id", 5, 900, identity=ident)
+    enforce_rate_limit(db, request, "login-id", 5, 900, identity=ident[:254])
+    if not ident or len(ident) > 254 or len(password) > MAX_PASSWORD_LENGTH:
+        verify_password(DUMMY_PASSWORD_HASH, password[:MAX_PASSWORD_LENGTH])
+        return page(request, "auth/login.html", error="شناسه یا رمز عبور اشتباه است.")
     user = db.scalar(select(User).where(
         or_(func.lower(User.instagram_handle) == ident, func.lower(User.email) == ident),
         User.is_active == True,
     ))
-    if not user or not verify_password(user.password_hash, password):
+    password_ok = verify_password(user.password_hash if user else DUMMY_PASSWORD_HASH, password)
+    if not user or not password_ok:
         return page(request, "auth/login.html", error="شناسه یا رمز عبور اشتباه است.")
+    # Serialize session issuance with password changes and account deactivation.
+    locked = db.scalar(
+        select(User).where(User.id == user.id, User.is_active == True)
+        .with_for_update().execution_options(populate_existing=True)
+    )
+    if locked is None or not constant_time_equals(locked.password_hash, user.password_hash):
+        return page(request, "auth/login.html", error="شناسه یا رمز عبور اشتباه است.")
+    user = locked
     if request.state.auth_session:
         old = db.get(AuthSession, request.state.auth_session.id)
         if old and old.revoked_at is None:
@@ -495,6 +674,7 @@ def login(
     if user.role == "seller" and store is not None and not store.onboarding_completed_at:
         dest = "/seller/onboarding"
     resp = RedirectResponse(dest, 303)
+    request.state.session_rotated = True
     resp.set_cookie(
         "shelf_session", raw, httponly=True, secure=settings.cookie_secure,
         samesite="lax", max_age=43200, path="/"
@@ -513,7 +693,9 @@ def logout(request: Request, csrf: str = Form(...), db: Session = Depends(get_db
         s.revoked_at = datetime.now(timezone.utc)
         db.commit()
     resp = RedirectResponse("/", 303)
-    resp.delete_cookie("shelf_session", path="/")
+    resp.delete_cookie(
+        "shelf_session", path="/", secure=settings.cookie_secure, httponly=True, samesite="lax"
+    )
     return resp
 
 
@@ -533,11 +715,20 @@ def onboarding(
     db: Session = Depends(get_db),
 ):
     check_csrf(request, csrf)
-    store = owner_store(db, user)
-    db.scalar(select(Store.id).where(Store.id == store.id).with_for_update())
-    slug = slugify(slug)
+    if user.role != "seller":
+        raise HTTPException(404)
+    lock_active_seller(db, user)
+    store = db.scalar(
+        select(Store).where(Store.owner_user_id == user.id).with_for_update()
+    )
+    if not store:
+        raise HTTPException(404)
     if store.onboarding_completed_at:
         raise HTTPException(409)
+    if len(slug) > 256:
+        slug = ""
+    else:
+        slug = slugify(slug)
     if (
         len(name.strip()) < 2 or len(name) > 120 or len(description) > 2000 or len(slug) < 3
         or len(slug) > 63 or slug in RESERVED or not re.fullmatch(r"[a-z0-9]+(?:-[a-z0-9]+)*", slug)
@@ -548,7 +739,7 @@ def onboarding(
             categories=db.scalars(select(Category)).all(),
             error="اطلاعات فروشگاه یا نشانی آن معتبر نیست.",
         )
-    if not db.get(Category, category_id):
+    if not valid_category_id(category_id) or not db.get(Category, category_id):
         raise HTTPException(400)
     store.name = name.strip()
     store.description = description.strip()
@@ -594,7 +785,10 @@ async def store_media(
     if user.role != "seller":
         raise HTTPException(404)
     enforce_rate_limit(db, request, "upload", 30, 3600, identity=str(user.id))
-    store = owner_store(db, user)
+    lock_active_seller(db, user)
+    store = db.scalar(select(Store).where(Store.owner_user_id == user.id).with_for_update())
+    if not store:
+        raise HTTPException(404)
     new_keys = []
     old_keys = []
     try:
@@ -603,7 +797,7 @@ async def store_media(
         ):
             current = getattr(store, f"{field}_key")
             if upload is not None and upload.filename:
-                key, size = save_image(upload)
+                key, size = await run_in_threadpool(save_image, upload)
                 new_keys.append(key)
                 if current:
                     old_keys.append(current)
@@ -620,6 +814,11 @@ async def store_media(
             request, "seller/dashboard.html", store=store,
             sub=active_subscription(db, store), products=[], inquiries=[], error=str(exc),
         )
+    except Exception:
+        db.rollback()
+        for key in new_keys:
+            (MEDIA / key).unlink(missing_ok=True)
+        raise
     for key in set(old_keys) - set(new_keys):
         (MEDIA / key).unlink(missing_ok=True)
     return RedirectResponse("/seller/dashboard", 303)
@@ -627,6 +826,8 @@ async def store_media(
 
 @app.get("/seller/products")
 def products_page(request: Request, user: User = Depends(require_user), db: Session = Depends(get_db)):
+    if user.role != "seller":
+        raise HTTPException(404)
     store = owner_store(db, user)
     products = db.scalars(
         select(Product).options(joinedload(Product.images)).where(
@@ -638,6 +839,8 @@ def products_page(request: Request, user: User = Depends(require_user), db: Sess
 
 @app.get("/seller/products/new")
 def product_new(request: Request, user: User = Depends(require_user), db: Session = Depends(get_db)):
+    if user.role != "seller":
+        raise HTTPException(404)
     return page(request, "seller/product_form.html", categories=db.scalars(select(Category)).all(), product=None)
 
 
@@ -649,7 +852,10 @@ async def product_create(
     db: Session = Depends(get_db),
 ):
     check_csrf(request, csrf)
+    if user.role != "seller":
+        raise HTTPException(404)
     enforce_rate_limit(db, request, "upload", 30, 3600, identity=str(user.id))
+    lock_active_seller(db, user)
     store = owner_store(db, user)
     sub = active_subscription(db, store, commit=False)
     count = db.scalar(
@@ -660,7 +866,9 @@ async def product_create(
         return page(request, "seller/product_form.html", categories=cats, error="در پلن رایگان حداکثر ۱۰ محصول فعال دارید.")
     if (
         len(title.strip()) < 1 or len(title) > 160 or len(description) > 5000
-        or price_toman <= 0 or not db.get(Category, category_id) or not 1 <= len(images) <= 5
+        or price_toman <= 0 or price_toman > MAX_PRICE_TOMAN
+        or not valid_category_id(category_id) or not db.get(Category, category_id)
+        or not 1 <= len(images) <= 5
     ):
         return page(request, "seller/product_form.html", categories=cats, error="اطلاعات محصول یا تعداد تصاویر معتبر نیست.")
     sku_value = sku.strip() or None
@@ -673,7 +881,7 @@ async def product_create(
     keys = []
     try:
         for up in images:
-            key, size = save_image(up)
+            key, size = await run_in_threadpool(save_image, up)
             keys.append((key, size))
         p = Product(
             store_id=store.id, category_id=category_id, title=title.strip(),
@@ -704,11 +912,15 @@ async def product_create(
 
 @app.post("/seller/products/{product_id}/delete")
 def product_delete(
-    request: Request, product_id: int, csrf: str = Form(...), user: User = Depends(require_user),
-    db: Session = Depends(get_db),
+    request: Request, product_id: int = Path(ge=1, le=DB_ID_MAX), csrf: str = Form(...),
+    user: User = Depends(require_user), db: Session = Depends(get_db),
 ):
     check_csrf(request, csrf)
+    if user.role != "seller":
+        raise HTTPException(404)
+    lock_active_seller(db, user)
     store = owner_store(db, user)
+    db.scalar(select(Store.id).where(Store.id == store.id).with_for_update())
     p = db.scalar(
         select(Product).options(joinedload(Product.images)).where(
             Product.id == product_id, Product.store_id == store.id, Product.is_active == True
@@ -729,6 +941,8 @@ def product_delete(
 
 @app.get("/seller/inquiries")
 def inbox(request: Request, status: str = "", user: User = Depends(require_user), db: Session = Depends(get_db)):
+    if user.role != "seller":
+        raise HTTPException(404)
     store = owner_store(db, user)
     q = select(Inquiry).where(Inquiry.store_id == store.id)
     if status in {"new", "answered", "resolved"}:
@@ -739,10 +953,14 @@ def inbox(request: Request, status: str = "", user: User = Depends(require_user)
 
 @app.post("/seller/inquiries/{inquiry_id}")
 def inquiry_update(
-    request: Request, inquiry_id: int, status: str = Form(...), seller_note: str = Form(""),
-    csrf: str = Form(...), user: User = Depends(require_user), db: Session = Depends(get_db),
+    request: Request, inquiry_id: int = Path(ge=1, le=DB_ID_MAX), status: str = Form(...),
+    seller_note: str = Form(""), csrf: str = Form(...), user: User = Depends(require_user),
+    db: Session = Depends(get_db),
 ):
     check_csrf(request, csrf)
+    if user.role != "seller":
+        raise HTTPException(404)
+    lock_active_seller(db, user)
     store = owner_store(db, user)
     item = db.scalar(select(Inquiry).where(Inquiry.id == inquiry_id, Inquiry.store_id == store.id))
     if not item or status not in {"new", "answered", "resolved"} or len(seller_note) > 2000:
@@ -759,15 +977,22 @@ def catalog(
     min_price: int | None = None, max_price: int | None = None, page_num: int = 1,
     db: Session = Depends(get_db),
 ):
+    q = q.strip()[:MAX_SEARCH_LENGTH]
+    category = category.strip()[:40]
+    availability = availability if availability in {"available", "unavailable"} else ""
+    if min_price is not None:
+        min_price = max(0, min(min_price, MAX_PRICE_TOMAN))
+    if max_price is not None:
+        max_price = max(0, min(max_price, MAX_PRICE_TOMAN))
     query = select(Product).join(Store).join(User, User.id == Store.owner_user_id).options(
         joinedload(Product.images), joinedload(Product.store), joinedload(Product.category)
     ).where(
         Product.is_active == True, Store.is_public == True,
         Store.onboarding_completed_at.is_not(None), User.is_active == True,
     )
-    if q.strip():
+    if q:
         query = query.where(or_(
-            Product.title.ilike(f"%{q.strip()}%"), Product.description.ilike(f"%{q.strip()}%")
+            Product.title.ilike(f"%{q}%"), Product.description.ilike(f"%{q}%")
         ))
     if category:
         query = query.join(Category, Product.category_id == Category.id).where(Category.slug == category)
@@ -799,13 +1024,53 @@ def catalog(
 
 
 @app.get("/media/{key}")
-def media(key: str):
+def media(request: Request, key: str, db: Session = Depends(get_db)):
     if not re.fullmatch(r"[a-f0-9]{48}\.webp", key):
         raise HTTPException(404)
     path = MEDIA / key
     if not path.is_file():
         raise HTTPException(404)
-    return FileResponse(path, media_type="image/webp", headers={"Cache-Control": "public, max-age=86400"})
+    requester = getattr(request.state, "user", None)
+    if requester is not None and requester.role == "admin":
+        return FileResponse(path, media_type="image/webp", headers={"Cache-Control": "no-store"})
+    allowed = False
+    public_asset = False
+    product_image = db.execute(
+        select(
+            Store.owner_user_id, Product.is_active, Store.is_public,
+            Store.onboarding_completed_at, User.is_active,
+        ).select_from(ProductImage)
+        .join(Product, Product.id == ProductImage.product_id)
+        .join(Store, Store.id == Product.store_id)
+        .join(User, User.id == Store.owner_user_id)
+        .where(ProductImage.storage_key == key)
+    ).first()
+    if product_image is not None:
+        owner_id, product_active, store_public, onboarded, owner_active = product_image
+        if requester is not None and requester.role == "seller" and requester.id == owner_id:
+            allowed = True
+        elif product_active and store_public and onboarded is not None and owner_active:
+            allowed = True
+            public_asset = True
+    else:
+        store_asset = db.execute(
+            select(
+                Store.owner_user_id, Store.is_public,
+                Store.onboarding_completed_at, User.is_active,
+            ).select_from(Store).join(User, User.id == Store.owner_user_id)
+            .where(or_(Store.logo_key == key, Store.cover_key == key))
+        ).first()
+        if store_asset is not None:
+            owner_id, store_public, onboarded, owner_active = store_asset
+            if requester is not None and requester.role == "seller" and requester.id == owner_id:
+                allowed = True
+            elif store_public and onboarded is not None and owner_active:
+                allowed = True
+                public_asset = True
+    if not allowed:
+        raise HTTPException(404)
+    cache = "private, max-age=3600" if public_asset and (requester is None or requester.role != "seller") else "no-store"
+    return FileResponse(path, media_type="image/webp", headers={"Cache-Control": cache})
 
 
 @app.get("/admin")
@@ -874,7 +1139,7 @@ def admin_stores(
     page_num: int = 1, ok: str = "", user: User = Depends(require_admin), db: Session = Depends(get_db),
 ):
     now = datetime.now(timezone.utc)
-    q = q.strip()
+    q = q.strip()[:MAX_SEARCH_LENGTH]
     plan = plan if plan in {"free", "pro"} else ""
     visibility = visibility if visibility in {"public", "hidden"} else ""
     onboarding = onboarding if onboarding in {"done", "pending"} else ""
@@ -968,7 +1233,7 @@ def admin_stores(
 
 @app.get("/admin/stores/{store_id}")
 def admin_store_detail(
-    request: Request, store_id: int, ok: str = "",
+    request: Request, store_id: int = Path(ge=1, le=DB_ID_MAX), ok: str = "",
     user: User = Depends(require_admin), db: Session = Depends(get_db),
 ):
     store = db.scalar(select(Store).options(joinedload(Store.owner)).where(Store.id == store_id))
@@ -1019,8 +1284,8 @@ def admin_store_detail(
 
 @app.post("/admin/stores/{store_id}/plan")
 def admin_plan(
-    request: Request, store_id: int, plan: str = Form(...), ends_at: str = Form(""),
-    csrf: str = Form(...), next_url: str = Form("", alias="next"),
+    request: Request, store_id: int = Path(ge=1, le=DB_ID_MAX), plan: str = Form(...),
+    ends_at: str = Form(""), csrf: str = Form(...), next_url: str = Form("", alias="next"),
     user: User = Depends(require_admin), db: Session = Depends(get_db),
 ):
     check_csrf(request, csrf)
@@ -1029,14 +1294,16 @@ def admin_plan(
         raise HTTPException(400)
     end = None
     if plan == "pro":
+        if len(ends_at.strip()) > 64:
+            raise HTTPException(400, "تاریخ پایان نامعتبر است.")
         try:
             end = datetime.fromisoformat(ends_at.strip())
-        except Exception:
+            if end.tzinfo is None:
+                end = end.replace(tzinfo=timezone.utc)
+            else:
+                end = end.astimezone(timezone.utc)
+        except (ValueError, OverflowError):
             raise HTTPException(400, "تاریخ پایان نامعتبر است.")
-        if end.tzinfo is None:
-            end = end.replace(tzinfo=timezone.utc)
-        else:
-            end = end.astimezone(timezone.utc)
         if end <= datetime.now(timezone.utc):
             raise HTTPException(400)
     old = db.scalar(select(Subscription).where(Subscription.store_id == store.id, Subscription.status == "active"))
@@ -1059,16 +1326,20 @@ def admin_plan(
 
 @app.post("/admin/stores/{store_id}/visibility")
 def admin_store_visibility(
-    request: Request, store_id: int, action: str = Form(...), csrf: str = Form(...),
-    next_url: str = Form("", alias="next"), user: User = Depends(require_admin), db: Session = Depends(get_db),
+    request: Request, store_id: int = Path(ge=1, le=DB_ID_MAX), action: str = Form(...),
+    csrf: str = Form(...), next_url: str = Form("", alias="next"),
+    user: User = Depends(require_admin), db: Session = Depends(get_db),
 ):
     check_csrf(request, csrf)
     if action not in {"show", "hide"}:
         raise HTTPException(400)
+    owner_id = db.scalar(select(Store.owner_user_id).where(Store.id == store_id))
+    if owner_id is None:
+        raise HTTPException(404)
+    owner = db.scalar(select(User).where(User.id == owner_id).with_for_update())
     store = db.scalar(select(Store).where(Store.id == store_id).with_for_update())
     if not store:
         raise HTTPException(404)
-    owner = db.get(User, store.owner_user_id)
     desired = action == "show"
     if desired:
         if not store.onboarding_completed_at:
@@ -1091,7 +1362,7 @@ def admin_users(
     request: Request, q: str = "", role: str = "", status: str = "", page_num: int = 1,
     ok: str = "", user: User = Depends(require_admin), db: Session = Depends(get_db),
 ):
-    q = q.strip()
+    q = q.strip()[:MAX_SEARCH_LENGTH]
     role = role if role in {"seller", "admin"} else ""
     status = status if status in {"active", "disabled"} else ""
     conditions = []
@@ -1125,8 +1396,9 @@ def admin_users(
 
 @app.post("/admin/users/{user_id}/active")
 def admin_user_active(
-    request: Request, user_id: int, action: str = Form(...), csrf: str = Form(...),
-    next_url: str = Form("", alias="next"), user: User = Depends(require_admin), db: Session = Depends(get_db),
+    request: Request, user_id: int = Path(ge=1, le=DB_ID_MAX), action: str = Form(...),
+    csrf: str = Form(...), next_url: str = Form("", alias="next"),
+    user: User = Depends(require_admin), db: Session = Depends(get_db),
 ):
     check_csrf(request, csrf)
     if action not in {"activate", "deactivate"}:
@@ -1164,7 +1436,7 @@ def admin_audit(
     user: User = Depends(require_admin), db: Session = Depends(get_db),
 ):
     actions = db.scalars(select(AuditLog.action).distinct().order_by(AuditLog.action)).all()
-    action = action.strip()
+    action = action.strip()[:80]
     if action not in actions:
         action = ""
     conditions = [AuditLog.action == action] if action else []
@@ -1216,14 +1488,16 @@ def admin_password(
 ):
     check_csrf(request, csrf)
     enforce_rate_limit(db, request, "admin-password", 10, 3600, identity=str(user.id))
-    target = db.get(User, user.id)
+    target = db.scalar(
+        select(User).where(User.id == user.id, User.is_active == True).with_for_update()
+    )
     if not target:
         raise HTTPException(404)
-    if not verify_password(target.password_hash, current_password):
+    if len(current_password) > MAX_PASSWORD_LENGTH or not verify_password(target.password_hash, current_password):
         return admin_account_page(request, target.id, db, error="رمز عبور فعلی اشتباه است.")
-    if len(new_password) < 14 or len(new_password) > 256:
+    if len(new_password) < 14 or len(new_password) > MAX_PASSWORD_LENGTH:
         return admin_account_page(request, target.id, db, error="رمز عبور جدید باید حداقل ۱۴ کاراکتر باشد.")
-    if new_password != confirm_password:
+    if len(confirm_password) > MAX_PASSWORD_LENGTH or new_password != confirm_password:
         return admin_account_page(request, target.id, db, error="تکرار رمز عبور جدید مطابقت ندارد.")
     if new_password == current_password:
         return admin_account_page(request, target.id, db, error="رمز عبور جدید باید با رمز فعلی متفاوت باشد.")
@@ -1242,7 +1516,7 @@ def admin_password(
 
 
 @app.get("/{slug}/p/{product_id}")
-def product_public(request: Request, slug: str, product_id: int, db: Session = Depends(get_db)):
+def product_public(request: Request, slug: str, product_id: int = Path(ge=1, le=DB_ID_MAX), db: Session = Depends(get_db)):
     store = db.scalar(select(Store).join(User, User.id == Store.owner_user_id).where(
         Store.slug == slug, Store.is_public == True,
         Store.onboarding_completed_at.is_not(None), User.is_active == True,
@@ -1261,9 +1535,10 @@ def product_public(request: Request, slug: str, product_id: int, db: Session = D
 
 @app.post("/{slug}/p/{product_id}/inquire")
 def inquire(
-    request: Request, slug: str, product_id: int, name: str = Form(...), instagram: str = Form(""),
-    phone: str = Form(""), email: str = Form(""), message: str = Form(...), website: str = Form(""),
-    csrf: str = Form(...), db: Session = Depends(get_db),
+    request: Request, slug: str, product_id: int = Path(ge=1, le=DB_ID_MAX), name: str = Form(...),
+    instagram: str = Form(""), phone: str = Form(""), email: str = Form(""),
+    message: str = Form(...), website: str = Form(""), csrf: str = Form(...),
+    db: Session = Depends(get_db),
 ):
     check_anon_csrf(request, csrf)
     if website.strip():
@@ -1283,17 +1558,18 @@ def inquire(
     if not p:
         raise HTTPException(404)
     email_value = email.strip()
+    instagram_value = instagram.strip().removeprefix("@").lower()
     if (
         len(name.strip()) < 2 or len(name) > 120 or len(message.strip()) < 1 or len(message) > 2000
-        or len(instagram.strip()) > 60 or len(phone.strip()) > 20 or len(email_value) > 254
+        or len(instagram_value) > 60 or len(phone.strip()) > 20 or len(email_value) > 254
         or (email_value and not re.fullmatch(r"[^@\s]+@[^@\s]+\.[^@\s]+", email_value))
-        or (not instagram.strip() and not phone.strip())
+        or (not instagram_value and not phone.strip())
     ):
         raise HTTPException(400, "اطلاعات فرم معتبر نیست.")
     item = Inquiry(
         store_id=store.id, product_id=p.id, product_title_snapshot=p.title,
         product_price_snapshot_toman=p.price_toman, customer_name=name.strip(),
-        customer_instagram=instagram.strip().removeprefix("@").lower() or None,
+        customer_instagram=instagram_value or None,
         customer_phone=phone.strip() or None, customer_email=email_value or None,
         message=message.strip(), status="new",
     )

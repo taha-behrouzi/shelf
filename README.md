@@ -5,23 +5,25 @@ Persian-first catalog and inquiry app based on the Shelf PRD/MVP documents. This
 ## Included in this build
 - FastAPI + Jinja2 server-rendered Persian RTL UI.
 - PostgreSQL via SQLAlchemy and Alembic, with unique SKU and active-subscription partial indexes and check constraints.
-- Seller signup/login, one store per seller, onboarding, dashboard, store logo/cover management.
-- Product creation with Pillow image decoding/re-encoding to WebP, max 2 MiB source, pixel/decompression-bomb limits, and 1–5 images.
+- Seller signup/login, one store per seller, onboarding, dashboard, store logo/cover management, inquiry inbox with status/private note, and product create/delete with 1–5 images.
+- Product/store image validation: uploads accept JPEG, PNG, and WebP only, are re-encoded to WebP, capped at 2 MiB source, and checked for pixel/decompression-bomb limits; all request bodies are capped at 12 MB (declared and streamed).
 - Public catalog with search, category/availability/price filters and pagination; public store/product pages and inquiry capture.
-- Seller inquiry inbox/status/private note.
-- Manual admin plan change with audit logging; one-time admin provisioning CLI and orphan-media cleanup CLI.
-- Opaque DB-backed sessions with expiry/revocation and rotation, Argon2id, signed anonymous CSRF cookies, authenticated CSRF tokens, strict Origin/Referer validation, honeypots, and PostgreSQL-backed fixed-window rate limiting.
-- CSP/security headers (no inline scripts/styles; no external assets) and structured JSON request logs with redacted event fields.
-- Docker Compose with PostgreSQL; optional Caddy production profile.
-- Backup/restore scripts for PostgreSQL and media, plus integration/security tests.
+- Admin panel (`/admin`, `/admin/stores`, `/admin/stores/{id}`, `/admin/users`, `/admin/audit`, `/admin/account`): plan changes, store visibility, seller activation/deactivation with session revocation, and admin password changes, all audit-logged; one-time admin provisioning CLI and orphan-media cleanup CLI.
+- Opaque DB-backed sessions with expiry/revocation and rotation, Argon2id, signed anonymous CSRF cookies, authenticated CSRF tokens, canonical `PUBLIC_BASE_URL` Origin/Referer validation, honeypots, and PostgreSQL-backed fixed-window rate limiting.
+- CSP/security headers (no inline scripts/styles; no external assets), HSTS when secure cookies are enabled, no-store caching for private HTML, and structured JSON request logs with redacted event fields.
+- Docker Compose with PostgreSQL (explicit environment allowlist; database port not published and web bound to `127.0.0.1`); uvicorn trusts forwarded headers only from configured CIDRs and hides its Server header; optional Caddy production profile with a matching 12 MB body cap.
+- Backup/restore scripts for PostgreSQL and media (restrictive permissions, non-empty checks, DB readiness wait), plus integration/security tests.
 
 ## Implemented safeguards
-- Rate limits are stored in PostgreSQL (`rate_limit_buckets`), so they work across multiple web workers/instances. They apply to signup, login (IP + identifier), inquiry submission, and media/product uploads.
-- CSRF: anonymous forms use a signed double-submit cookie (`shelf_anon_csrf`) plus hidden token; authenticated forms use an HMAC token bound to the session. All state-changing requests also require a matching Origin/Referer.
-- Subscriptions and product quotas are transitioned/checked under a store row lock; expired Professional subscriptions transition to Free once and the partial unique index prevents multiple active subscriptions.
-- Media replacement/deletion removes old files; `python -m app.cli cleanup-media --dry-run` detects orphans and without `--dry-run` removes them.
+- Rate limits are stored in PostgreSQL (`rate_limit_buckets`), so they work across multiple web workers/instances. They apply to signup, login (IP + identifier), inquiry submission, media/product uploads, and admin password changes.
+- CSRF: anonymous forms use a signed double-submit cookie (`shelf_anon_csrf`) plus hidden token; authenticated forms use an HMAC token bound to the session. All state-changing requests also require an Origin/Referer whose origin equals the configured canonical `PUBLIC_BASE_URL`; Host/X-Forwarded-Host values cannot change the accepted origin or rendered store links.
+- Sessions use Argon2id password hashes and opaque DB-backed tokens (stored only as hashes). Login rotates the session ID; invalid/expired/revoked cookies are cleared, and changing a stale cookie during login does not delete the new session. Admin password changes require the current password, enforce at least 14 characters, revoke other admin sessions, keep the current session, and log an audit event. Deactivating a seller revokes all their sessions and hides their store; reactivating does not republish it.
+- Subscriptions and product quotas are transitioned/checked under a store row lock; expired Professional subscriptions transition to Free once and the partial unique index prevents multiple active subscriptions. Plan, visibility, user-activation, and password actions write to the append-only admin audit log.
+- Media replacement/deletion removes old files; `python -m app.cli cleanup-media --dry-run` detects orphans and without `--dry-run` removes them. `GET /media/{key}` enforces access: public media is served only for active, onboarded, published stores with active owners; owners can still view their own files; admins get `no-store`; hidden/disabled content returns 404; public media uses private caching and owner media is `no-store`.
+- Inputs are bounded and validated (IDs, prices, searches, dates, pagination, passwords, slugs with 3–63 character collision-safe generation, uploads). Invalid production configuration is rejected at startup (placeholder/short `APP_SECRET_KEY`, placeholder/weak production DB password, non-HTTPS `PUBLIC_BASE_URL`, `COOKIE_SECURE=false`, invalid `APP_ENV`). `compose.yaml` passes only an explicit environment allowlist rather than injecting all of `.env`.
+- `scripts/backup.sh` uses `umask 077` and private backup directories, fails on empty dumps/archives; `scripts/restore.sh` verifies required files, waits for PostgreSQL readiness, and restores with the same restrictive permissions.
 - `app/static/style.css` is self-contained (no external font/CDN requests).
-- Request logs contain only method, path, status, request ID, duration and client IP; inquiry bodies, contact details, passwords and tokens are not logged.
+- Request logs contain only method, path, status, request ID, duration and normalized client IP; inquiry bodies, contact details, passwords and tokens are not logged.
 
 ## Remaining gates before public deployment
 - Independent security review/penetration test and a full legal/business review of the Persian privacy/terms pages (current text is substantive but still requires qualified review and real contact/retention details).
@@ -43,7 +45,7 @@ Persian-first catalog and inquiry app based on the Shelf PRD/MVP documents. This
    ```bash
    python3 -c 'import secrets; print(secrets.token_urlsafe(48))'
    ```
-   Set `APP_SECRET_KEY` to that output and set `POSTGRES_PASSWORD` to a new strong random password. For local testing, keep `COOKIE_SECURE=false`.
+   Set `APP_SECRET_KEY` to that output and set `POSTGRES_PASSWORD` to a new strong random URL-safe password (it is embedded in `DATABASE_URL`). Run `chmod 600 .env` to keep secrets private. For local testing, keep `COOKIE_SECURE=false` and `PUBLIC_BASE_URL=http://localhost:8000`.
 3. Start the database and app:
    ```bash
    docker compose up --build
@@ -79,10 +81,11 @@ scripts/restore.sh backups/<timestamp>
 Store backups encrypted off-server and test restores regularly. `restore.sh` stops the web service while restoring the database and media, then brings it back up.
 
 ## Production deployment (not approved yet)
-Do not deploy this build publicly as a live commercial service until the remaining gates above are closed. Before production: complete independent security/legal review, use a domain you control, set `APP_ENV=production`, `COOKIE_SECURE=true`, `PUBLIC_BASE_URL=https://your-domain`, set `DOMAIN` and `POSTGRES_PASSWORD`, test Caddy TLS, run the full tests, configure encrypted off-server DB+media backups and successfully restore them, and publish accurate Persian privacy/terms. Only then run:
+Do not deploy this build publicly as a live commercial service until the remaining gates above are closed. Before production: complete independent security/legal review, use a domain you control, set `APP_ENV=production`, `COOKIE_SECURE=true`, `PUBLIC_BASE_URL=https://your-domain`, set `DOMAIN` and a strong non-placeholder `POSTGRES_PASSWORD`, set `FORWARDED_ALLOW_IPS` if your reverse proxy is outside the default loopback/private Docker ranges, keep `.env` at mode 600, test Caddy TLS, run the full tests, configure encrypted off-server DB+media backups and successfully restore them, and publish accurate Persian privacy/terms. Production startup rejects placeholder/short secrets, non-HTTPS `PUBLIC_BASE_URL`, `COOKIE_SECURE=false`, and placeholder/weak database passwords. Only then run:
 ```bash
 docker compose --profile production up --build -d
 ```
+The app and Caddy both enforce a 12 MB request body limit. `compose.yaml` injects only allowlisted environment variables into the web container (not the whole `.env`), and uvicorn trusts `X-Forwarded-*` only from `FORWARDED_ALLOW_IPS` (default loopback and private Docker networks) while suppressing its Server header.
 
 ## Tests
 Run the integration/security suite against a dedicated PostgreSQL database (do not target the main `shelf` database because the tests drop and recreate tables):
@@ -99,4 +102,4 @@ docker compose cp Dockerfile compose.yaml README.md alembic.ini pyproject.toml .
 docker compose cp tests web:/app/tests
 docker compose exec -e DATABASE_URL=postgresql+psycopg://shelf:<password>@db:5432/shelf_test web pytest
 ```
-The suite covers health/routes, security headers, CSRF/Origin/honeypot, rate limiting, seller signup → onboarding → product/image upload → inquiry → admin plan flow, cross-tenant/IDOR and upload spoofing, XSS/SQL-injection search, media cleanup, store media replacement, session rejection, and admin CLI one-time provisioning. It is not a substitute for independent security testing or browser E2E coverage.
+The suite covers health/routes, security headers, canonical Origin/Host-header poisoning, CSRF/Origin/honeypot, client IP normalization, rate limiting, config validation in production, request body caps (declared and streamed), seller signup → onboarding → store media → product/image upload → inquiry → admin plan/visibility/user-management/password flows, cross-tenant/IDOR and upload spoofing, image format allowlist and invalid-image handling, XSS/SQL-injection search, media access control and cleanup, store media replacement, session rejection/rotation/stale-cookie handling, non-ASCII CSRF safety, redirect/date/audit bounds, and admin CLI one-time provisioning. Live smoke tests were also run against an isolated database and temporary media root. It is not a substitute for independent security testing or browser E2E coverage.

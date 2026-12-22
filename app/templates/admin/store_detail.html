@@ -110,7 +110,7 @@
           <div><dt>آخرین ورود</dt><dd dir="ltr">{{ store.owner.last_login_at.strftime('%Y-%m-%d %H:%M') if store.owner.last_login_at else '—' }}</dd></div>
         </dl>
         <div class="admin-panel-foot">
-          <a class="link-arrow" href="/admin/users?q={{ store.owner.instagram_handle or store.owner.email or '' }}"><span>مدیریت حساب کاربر</span>{{ icon('arrow-left') }}</a>
+          <a class="link-arrow" href="/admin/users?q={{ (store.owner.instagram_handle or store.owner.email or '')|urlencode }}"><span>مدیریت حساب کاربر</span>{{ icon('arrow-left') }}</a>
         </div>
       </section>
     </div>

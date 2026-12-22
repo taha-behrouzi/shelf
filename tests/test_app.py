@@ -1,20 +1,25 @@
 import io
+import os
 import re
+import subprocess
+import sys
 from datetime import datetime, timezone
+from pathlib import Path
 
 from PIL import Image
 from fastapi.testclient import TestClient
 from sqlalchemy import func, select
+from starlette.requests import Request
 
 import pytest
 
 from app.config import settings
 from app.db import SessionLocal
-from app.main import MEDIA, active_subscription
+from app.main import MAX_REQUEST_BYTES, MEDIA, active_subscription, canonical_origin, client_ip
 from app.models import (
     AuditLog, AuthSession, Category, Inquiry, Product, ProductImage, Store, Subscription, User
 )
-from app.security import hash_password, verify_password
+from app.security import csrf_valid, hash_password, session_csrf_valid, valid_signed_csrf, verify_password
 
 ORIGIN = "http://testserver"
 
@@ -130,6 +135,16 @@ def test_e2e_seller_product_inquiry_and_admin_plan(client):
         r = customer.post(
             f"{product_path}/inquire",
             data={
+                "name": "No Contact", "instagram": "@", "phone": "", "email": "",
+                "message": "Hello", "website": "", "csrf": anon,
+            },
+            headers=headers(),
+            follow_redirects=False,
+        )
+        assert r.status_code == 400
+        r = customer.post(
+            f"{product_path}/inquire",
+            data={
                 "name": "Customer", "instagram": "@customer", "phone": "09120000000",
                 "email": "customer@example.com", "message": "Is this available?",
                 "website": "", "csrf": anon,
@@ -157,7 +172,9 @@ def test_e2e_seller_product_inquiry_and_admin_plan(client):
     )
     assert r.status_code == 303
     with SessionLocal() as db:
-        assert db.get(Inquiry, inq_id).status == "answered"
+        inquiry = db.get(Inquiry, inq_id)
+        assert inquiry is not None
+        assert inquiry.status == "answered"
 
     # Create admin directly and verify admin plan flow + audit log.
     with SessionLocal() as db:
@@ -236,7 +253,9 @@ def test_cross_tenant_upload_spoofing_sku_and_media_cleanup(client):
         assert db.scalar(select(Product).where(Product.is_active == True)) is not None
         assert len(db.scalars(select(Product)).all()) == 1
         first = db.scalar(select(Product))
-        first_id, first_key = first.id, db.scalar(select(ProductImage)).storage_key
+        first_image = db.scalar(select(ProductImage))
+        assert first is not None and first_image is not None
+        first_id, first_key = first.id, first_image.storage_key
 
     r = create_product(client, title="Bad Upload", sku="BAD", content=b"not an image", filename="spoof.jpg")
     assert r.status_code == 200 and "فایل تصویر معتبر نیست" in r.text
@@ -302,6 +321,7 @@ def test_store_logo_cover_lifecycle(client):
     assert r.status_code == 303
     with SessionLocal() as db:
         store = db.scalar(select(Store))
+        assert store is not None
         logo_key, cover_key = store.logo_key, store.cover_key
     assert logo_key and cover_key and (MEDIA / logo_key).is_file() and (MEDIA / cover_key).is_file()
     public = client.get("/store-media").text
@@ -317,6 +337,7 @@ def test_store_logo_cover_lifecycle(client):
     assert r.status_code == 303
     with SessionLocal() as db:
         store = db.scalar(select(Store))
+        assert store is not None
         new_logo, new_cover = store.logo_key, store.cover_key
     assert new_logo and new_logo != logo_key and (MEDIA / new_logo).is_file()
     assert not (MEDIA / logo_key).exists()
@@ -469,7 +490,9 @@ def test_admin_panel_overview_stores_filters_detail_visibility_and_audit(client)
         assert client.get("/store-one").status_code == 404
         assert "Admin Seen Product" not in client.get("/catalog").text
         with SessionLocal() as db:
-            assert db.get(Store, store_one_id).is_public is False
+            hidden_store = db.get(Store, store_one_id)
+            assert hidden_store is not None
+            assert hidden_store.is_public is False
         r = admin.post(
             f"/admin/stores/{store_one_id}/visibility",
             data={"action": "show", "csrf": token, "next": f"/admin/stores/{store_one_id}"},
@@ -510,6 +533,7 @@ def test_admin_user_management_account_security_and_permissions(client):
     assert onboard(client, slug="managed-store", name="Managed Store").status_code == 303
     with SessionLocal() as db:
         seller = db.scalar(select(User).where(User.instagram_handle == "usermgmt"))
+        assert seller is not None
         seller_id = seller.id
         store_id = db.scalar(select(Store.id).where(Store.owner_user_id == seller_id))
     admin_id = make_admin("secureadmin@example.com")
@@ -552,8 +576,11 @@ def test_admin_user_management_account_security_and_permissions(client):
         assert r.status_code == 303 and r.headers["location"] == "/admin/users?ok=user_disabled"
         with SessionLocal() as db:
             target = db.get(User, seller_id)
+            assert target is not None
             assert target.is_active is False
-            assert db.get(Store, store_id).is_public is False
+            hidden_store = db.get(Store, store_id)
+            assert hidden_store is not None
+            assert hidden_store.is_public is False
             assert db.scalar(select(func.count(AuthSession.id)).where(
                 AuthSession.user_id == seller_id, AuthSession.revoked_at.is_(None)
             )) == 0
@@ -578,8 +605,12 @@ def test_admin_user_management_account_security_and_permissions(client):
         )
         assert r.status_code == 303 and r.headers["location"] == "/admin/users?ok=user_enabled"
         with SessionLocal() as db:
-            assert db.get(User, seller_id).is_active is True
-            assert db.get(Store, store_id).is_public is False
+            reactivated = db.get(User, seller_id)
+            assert reactivated is not None
+            assert reactivated.is_active is True
+            still_hidden_store = db.get(Store, store_id)
+            assert still_hidden_store is not None
+            assert still_hidden_store.is_public is False
         assert client.get("/managed-store").status_code == 404
         seller_client = login_as(client.app, "usermgmt", "Password123!")
         try:
@@ -644,6 +675,7 @@ def test_admin_user_management_account_security_and_permissions(client):
         assert second_admin.get("/admin/account", follow_redirects=False).status_code == 303
         with SessionLocal() as db:
             target_admin = db.get(User, admin_id)
+            assert target_admin is not None
             assert verify_password(target_admin.password_hash, "NewAdminPassword123!")
             assert not verify_password(target_admin.password_hash, "AdminPassword123!")
             assert db.scalar(select(AuditLog.id).where(AuditLog.action == "admin.password_changed"))
@@ -655,3 +687,379 @@ def test_admin_user_management_account_security_and_permissions(client):
     finally:
         admin.__exit__(None, None, None)
         second_admin.__exit__(None, None, None)
+
+
+def test_security_hardening_headers_input_bounds_and_seller_role(client):
+    health = client.get("/healthz")
+    assert health.headers["permissions-policy"] == "camera=(), microphone=(), geolocation=()"
+    assert health.headers["cross-origin-resource-policy"] == "same-origin"
+    assert health.headers["cross-origin-opener-policy"] == "same-origin"
+    assert health.headers["x-permitted-cross-domain-policies"] == "none"
+    assert "object-src 'none'" in health.headers["content-security-policy"]
+    assert "strict-transport-security" not in health.headers
+    from app.security import csrf_valid, session_csrf_valid
+    assert not csrf_valid("x" * 1000, "a" * 64)
+    assert not session_csrf_valid("x" * 1000, "a" * 64)
+    login = client.get("/login")
+    assert login.headers["cache-control"] == "no-store"
+
+    # Oversized password inputs are rejected without expensive hashing or 500s.
+    token = csrf_from(client.get("/signup").text)
+    payload = {
+        "full_name": "Long Pass", "instagram_handle": "longpass", "store_name": "Long Pass Store",
+        "password": "x" * 300, "password_confirm": "x" * 300, "csrf": token, "website": "",
+    }
+    r = client.post("/signup", data=payload, headers=headers())
+    assert r.status_code == 200 and "اطلاعات واردشده معتبر نیست" in r.text
+    login_token = re.findall(r'name="csrf" value="([^"]+)"', client.get("/login").text)[-1]
+    r = client.post(
+        "/login",
+        data={"identifier": "a" * 300, "password": "x" * 300, "csrf": login_token, "website": ""},
+        headers=headers(),
+    )
+    assert r.status_code == 200 and "شناسه یا رمز عبور اشتباه است." in r.text
+
+    # Catalog query bounds and oversized numeric path IDs cannot trigger database overflow.
+    assert client.get("/catalog?min_price=" + "9" * 30 + "&max_price=" + "9" * 30 + "&q=" + "a" * 500).status_code == 200
+    assert client.get("/any-store/p/" + "9" * 30).status_code == 422
+    assert signup(client, handle="boundseller", store="Bound Store").status_code == 303
+    assert onboard(client, slug="bound-store", name="Bound Store").status_code == 303
+    page = client.get("/seller/products/new")
+    token = csrf_from(page.text)
+    r = client.post(
+        "/seller/products/new",
+        data={
+            "title": "Huge Price", "description": "x", "price_toman": str(10**30),
+            "category_id": str(category_id()), "sku": "HUGE-1", "is_available": "true", "csrf": token,
+        },
+        files=[("images", ("photo.png", png_bytes(), "image/png"))],
+        headers=headers(),
+    )
+    assert r.status_code == 200 and "اطلاعات محصول یا تعداد تصاویر معتبر نیست." in r.text
+
+    # Admin cannot use seller-only pages.
+    make_admin("rolecheck@example.com")
+    admin = login_as(client.app, "rolecheck@example.com", "AdminPassword123!")
+    try:
+        for path in ("/seller/dashboard", "/seller/onboarding", "/seller/products", "/seller/products/new", "/seller/inquiries"):
+            assert admin.get(path).status_code == 404
+        admin_page = admin.get("/admin")
+        assert admin_page.headers["cache-control"] == "no-store"
+    finally:
+        admin.__exit__(None, None, None)
+
+
+def test_media_access_control_for_hidden_store_owner_and_admin(client):
+    assert signup(client, handle="mediasec", store="Media Sec").status_code == 303
+    assert onboard(client, slug="media-sec", name="Media Sec").status_code == 303
+    assert create_product(client, title="Media Secure Product", sku="MSEC-1").status_code == 303
+    token = csrf_from(client.get("/seller/dashboard").text)
+    r = client.post(
+        "/seller/store/media",
+        data={"csrf": token, "remove_logo": "false", "remove_cover": "false"},
+        files={"logo": ("logo.png", png_bytes(), "image/png")},
+        headers=headers(),
+        follow_redirects=False,
+    )
+    assert r.status_code == 303
+    with SessionLocal() as db:
+        store = db.scalar(select(Store).where(Store.slug == "media-sec"))
+        assert store is not None
+        store_id = store.id
+        logo_key = store.logo_key
+        product_id = db.scalar(select(Product.id).where(Product.store_id == store_id))
+        image_key = db.scalar(select(ProductImage.storage_key).where(ProductImage.product_id == product_id))
+    assert logo_key and image_key
+    assert client.get(f"/media/{logo_key}").status_code == 200
+    assert client.get(f"/media/{logo_key}").headers["cache-control"] == "no-store"
+    assert client.get(f"/media/{image_key}").status_code == 200
+    with TestClient(client.app, base_url=ORIGIN) as anon_public:
+        r = anon_public.get(f"/media/{logo_key}")
+        assert r.status_code == 200 and r.headers["cache-control"] == "private, max-age=3600"
+        r = anon_public.get(f"/media/{image_key}")
+        assert r.status_code == 200 and r.headers["cache-control"] == "private, max-age=3600"
+
+    make_admin("mediasecadmin@example.com")
+    admin = login_as(client.app, "mediasecadmin@example.com", "AdminPassword123!")
+    try:
+        admin_token = csrf_from(admin.get(f"/admin/stores/{store_id}").text)
+        r = admin.post(
+            f"/admin/stores/{store_id}/visibility",
+            data={"action": "hide", "csrf": admin_token, "next": f"/admin/stores/{store_id}"},
+            headers=headers(),
+            follow_redirects=False,
+        )
+        assert r.status_code == 303
+        # Anonymous and unrelated users cannot access media of a hidden store.
+        with TestClient(client.app, base_url=ORIGIN) as anon:
+            assert anon.get(f"/media/{logo_key}").status_code == 404
+            assert anon.get(f"/media/{image_key}").status_code == 404
+        with TestClient(client.app, base_url=ORIGIN) as other:
+            assert signup(other, handle="mediasecother", store="Other Store").status_code == 303
+            assert onboard(other, slug="other-store", name="Other Store").status_code == 303
+            assert other.get(f"/media/{logo_key}").status_code == 404
+            assert other.get(f"/media/{image_key}").status_code == 404
+        # Owner and admin retain access for dashboard/admin previews.
+        assert client.get(f"/media/{logo_key}").status_code == 200
+        assert client.get(f"/media/{logo_key}").headers["cache-control"] == "no-store"
+        assert client.get(f"/media/{image_key}").status_code == 200
+        assert admin.get(f"/media/{logo_key}").status_code == 200
+        assert admin.get(f"/media/{logo_key}").headers["cache-control"] == "no-store"
+        assert admin.get(f"/media/{image_key}").status_code == 200
+        r = admin.post(
+            f"/admin/stores/{store_id}/visibility",
+            data={"action": "show", "csrf": admin_token, "next": f"/admin/stores/{store_id}"},
+            headers=headers(),
+            follow_redirects=False,
+        )
+        assert r.status_code == 303
+    finally:
+        admin.__exit__(None, None, None)
+    with TestClient(client.app, base_url=ORIGIN) as anon:
+        r = anon.get(f"/media/{logo_key}")
+        assert r.status_code == 200 and r.headers["cache-control"] == "private, max-age=3600"
+        r = anon.get(f"/media/{image_key}")
+        assert r.status_code == 200 and r.headers["cache-control"] == "private, max-age=3600"
+
+
+def test_signup_slug_length_short_and_collisions(client):
+    long_name = "A" * 120
+    assert signup(client, handle="sluglong1", store=long_name).status_code == 303
+    with client.__class__(client.app, base_url=ORIGIN) as second:
+        assert signup(second, handle="sluglong2", store=long_name).status_code == 303
+    with client.__class__(client.app, base_url=ORIGIN) as third:
+        assert signup(third, handle="slugshort", store="ab").status_code == 303
+    with client.__class__(client.app, base_url=ORIGIN) as fourth:
+        assert signup(fourth, handle="slugfa", store="فروشگاه آزمایشی").status_code == 303
+    with SessionLocal() as db:
+        rows = db.execute(
+            select(User.instagram_handle, Store.slug).join(Store, Store.owner_user_id == User.id)
+        ).all()
+        slugs: dict[str, str] = {
+            handle: slug for handle, slug in rows if handle is not None
+        }
+        assert len(slugs) == 4
+        assert all(3 <= len(slug) <= 63 for slug in slugs.values())
+        assert len(set(slugs.values())) == 4
+        assert len(slugs["sluglong1"]) == 63
+        assert len(slugs["sluglong2"]) == 63 and slugs["sluglong2"].endswith("-2")
+        assert slugs["slugshort"] == "ab-store"
+        assert slugs["slugfa"] == "store"
+
+
+def test_canonical_origin_and_host_header_poisoning_are_rejected(client):
+    assert canonical_origin("http://testserver:80") == "http://testserver"
+    assert canonical_origin("https://Example.COM:443/") == "https://example.com"
+    assert canonical_origin("http://user@testserver") is None
+    assert canonical_origin("http://testserver:notaport") is None
+    assert canonical_origin("http://testserver/\nInjected") is None
+
+    spoofed_host = {"Host": "evil.example"}
+    page = client.get("/signup", headers=spoofed_host)
+    token = csrf_from(page.text)
+    payload = {
+        "full_name": "Origin User", "instagram_handle": "originuser", "store_name": "Origin Store",
+        "password": "Password123!", "password_confirm": "Password123!", "website": "",
+    }
+    r = client.post(
+        "/signup",
+        data={**payload, "csrf": token},
+        headers={**spoofed_host, "Origin": "http://evil.example"},
+    )
+    assert r.status_code == 403
+    r = client.post(
+        "/signup",
+        data={**payload, "csrf": token},
+        headers={**spoofed_host, "Referer": "http://evil.example/signup"},
+    )
+    assert r.status_code == 403
+    r = client.post(
+        "/signup",
+        data={**payload, "csrf": token},
+        headers={**spoofed_host, "Origin": "http://testserver"},
+        follow_redirects=False,
+    )
+    assert r.status_code == 303
+    assert onboard(client, slug="origin-store", name="Origin Store").status_code == 303
+    store_page = client.get("/origin-store", headers=spoofed_host)
+    assert store_page.status_code == 200
+    assert "http://testserver/origin-store" in store_page.text
+    assert "evil.example" not in store_page.text
+    dashboard = client.get("/seller/dashboard", headers=spoofed_host)
+    assert dashboard.status_code == 200
+    assert "http://testserver/origin-store" in dashboard.text
+    assert "evil.example" not in dashboard.text
+
+
+def test_client_ip_normalization_rejects_spoofed_or_scoped_values():
+    def request_with_host(host):
+        return Request({
+            "type": "http", "method": "GET", "path": "/", "root_path": "",
+            "scheme": "http", "server": ("testserver", 80), "client": (host, 1234),
+            "headers": [], "query_string": b"",
+        })
+
+    assert client_ip(request_with_host("203.0.113.7")) == "203.0.113.7"
+    assert client_ip(request_with_host("2001:db8::1")) == "2001:db8::1"
+    assert client_ip(request_with_host(" 203.0.113.7 ")) == "203.0.113.7"
+    assert client_ip(request_with_host("fe80::1%eth0")) == "unknown"
+    assert client_ip(request_with_host("fe80::1%" + "a" * 500)) == "unknown"
+    assert client_ip(request_with_host("1.2.3.4, 5.6.7.8")) == "unknown"
+    assert client_ip(request_with_host("not-an-ip")) == "unknown"
+    assert client_ip(request_with_host("")) == "unknown"
+
+
+def test_request_body_size_cap_returns_413_for_large_and_streamed_bodies(client):
+    oversized = b"x" * (MAX_REQUEST_BYTES + 1)
+    r = client.post(
+        "/signup", content=oversized, headers={"Content-Type": "application/x-www-form-urlencoded", **headers()}
+    )
+    assert r.status_code == 413
+    assert r.headers["x-content-type-options"] == "nosniff"
+    assert r.headers["x-frame-options"] == "DENY"
+
+    def stream():
+        chunk = b"x" * (1024 * 1024)
+        for _ in range((MAX_REQUEST_BYTES // len(chunk)) + 2):
+            yield chunk
+
+    r = client.post(
+        "/signup", content=stream(), headers={"Content-Type": "application/x-www-form-urlencoded", **headers()}
+    )
+    assert r.status_code == 413
+    assert "درخواست بسیار بزرگ" in r.text
+
+
+def test_image_format_restriction_and_allowed_jpeg(client):
+    assert signup(client, handle="imagefmt", store="Image Format").status_code == 303
+    assert onboard(client, slug="image-format", name="Image Format").status_code == 303
+    gif = io.BytesIO()
+    Image.new("RGB", (16, 16), (0, 200, 0)).save(gif, format="GIF")
+    r = create_product(client, title="GIF Product", sku="GIF-1", content=gif.getvalue(), filename="anim.gif")
+    assert r.status_code == 200 and "نوع فایل تصویر مجاز نیست" in r.text
+    with SessionLocal() as db:
+        assert db.scalar(select(Product).where(Product.title == "GIF Product")) is None
+    assert not list(MEDIA.glob("*.webp"))
+
+    jpeg = io.BytesIO()
+    Image.new("RGB", (32, 32), (20, 60, 120)).save(jpeg, format="JPEG")
+    r = create_product(client, title="JPEG Product", sku="JPG-1", content=jpeg.getvalue(), filename="photo.jpg")
+    assert r.status_code == 303
+    with SessionLocal() as db:
+        assert db.scalar(select(Product).where(Product.title == "JPEG Product")) is not None
+
+
+def test_admin_redirect_and_audit_filter_bounds(client):
+    assert signup(client, handle="redirectseller", store="Redirect Store").status_code == 303
+    assert onboard(client, slug="redirect-store", name="Redirect Store").status_code == 303
+    with SessionLocal() as db:
+        store_id = db.scalar(select(Store.id).where(Store.slug == "redirect-store"))
+    make_admin("redirectadmin@example.com")
+    admin = login_as(client.app, "redirectadmin@example.com", "AdminPassword123!")
+    try:
+        token = csrf_from(admin.get(f"/admin/stores/{store_id}").text)
+        r = admin.post(
+            f"/admin/stores/{store_id}/plan",
+            data={"plan": "free", "ends_at": "", "csrf": token, "next": "https://evil.example/phish"},
+            headers=headers(), follow_redirects=False,
+        )
+        assert r.status_code == 303 and r.headers["location"] == "/admin"
+        r = admin.post(
+            f"/admin/stores/{store_id}/visibility",
+            data={"action": "hide", "csrf": token, "next": "//evil.example"},
+            headers=headers(), follow_redirects=False,
+        )
+        assert r.status_code == 303 and r.headers["location"] == "/admin/stores?ok=visibility"
+        assert admin.get("/admin/audit?action=" + "a" * 1000).status_code == 200
+        assert admin.post(
+            f"/admin/stores/{store_id}/visibility",
+            data={"action": "show", "csrf": "x" * 300},
+            headers=headers(),
+        ).status_code == 403
+        r = admin.post(
+            f"/admin/stores/{store_id}/plan",
+            data={"plan": "pro", "ends_at": "0001-01-01T00:00:00+14:00", "csrf": token},
+            headers=headers(),
+        )
+        assert r.status_code == 400
+        r = admin.post(
+            f"/admin/stores/{store_id}/plan",
+            data={"plan": "pro", "ends_at": "2" * 65, "csrf": token},
+            headers=headers(),
+        )
+        assert r.status_code == 400
+    finally:
+        admin.__exit__(None, None, None)
+
+
+def test_non_ascii_csrf_values_do_not_trigger_500(client):
+    page = client.get("/signup")
+    token = csrf_from(page.text)
+    payload = {
+        "full_name": "Unicode CSRF", "instagram_handle": "unicodecsrf",
+        "store_name": "Unicode CSRF", "password": "Password123!",
+        "password_confirm": "Password123!", "website": "",
+    }
+    r = client.post(
+        "/signup", data={**payload, "csrf": "سلام" * 10}, headers=headers()
+    )
+    assert r.status_code == 403
+    assert not valid_signed_csrf("nonce." + "é" * 64)
+    assert not csrf_valid("x", "é" * 64)
+    assert not session_csrf_valid("س" * 64, "a" * 64)
+
+
+def test_stale_session_cookie_does_not_delete_new_login_cookie(client):
+    assert signup(client, handle="stalesession", store="Stale Session").status_code == 303
+    with client.__class__(client.app, base_url=ORIGIN) as fresh:
+        login_page = fresh.get("/login")
+        token = csrf_from(login_page.text)
+        fresh.cookies.set("shelf_session", "stale-token-value", domain="testserver.local", path="/")
+        r = fresh.post(
+            "/login",
+            data={
+                "identifier": "stalesession", "password": "Password123!",
+                "csrf": token, "website": "",
+            },
+            headers=headers(),
+            follow_redirects=False,
+        )
+        assert r.status_code == 303 and r.headers["location"] == "/seller/onboarding"
+        assert fresh.cookies.get("shelf_session") not in {None, "", "stale-token-value"}
+        assert fresh.get("/seller/onboarding", follow_redirects=False).status_code == 200
+
+
+def test_config_validation_rejects_unsafe_production_values():
+    root = Path(__file__).resolve().parents[1]
+    base = os.environ.copy()
+    base.update({
+        "APP_ENV": "production",
+        "APP_SECRET_KEY": "s" * 40,
+        "DATABASE_URL": "postgresql+psycopg://shelf:VeryStrongPassword123!@db:5432/shelf",
+        "PUBLIC_BASE_URL": "https://shelf.example.com",
+        "COOKIE_SECURE": "true",
+    })
+
+    def run(extra):
+        env = {**base, **extra}
+        return subprocess.run(
+            [sys.executable, "-c", "import app.config"],
+            cwd=root, env=env, capture_output=True, text=True, timeout=30,
+        )
+
+    assert run({}).returncode == 0
+    for extra in (
+        {"COOKIE_SECURE": "false"},
+        {"PUBLIC_BASE_URL": "http://shelf.example.com"},
+        {"PUBLIC_BASE_URL": "https://shelf.example.com/store"},
+        {"PUBLIC_BASE_URL": "https://user@shelf.example.com"},
+        {"PUBLIC_BASE_URL": "https://shelf.example.com?a=b"},
+        {"PUBLIC_BASE_URL": "https://shelf.example.com#frag"},
+        {"PUBLIC_BASE_URL": "https://shelf.example.com\\evil"},
+        {"DATABASE_URL": "postgresql+psycopg://shelf:shelf_dev_password@db:5432/shelf"},
+        {"DATABASE_URL": "postgresql+psycopg://shelf:replace-with-a-long-random-password@db:5432/shelf"},
+        {"DATABASE_URL": "postgresql+psycopg://shelf:short@db:5432/shelf"},
+        {"APP_SECRET_KEY": "replace-with-at-least-32-random-bytes"},
+    ):
+        result = run(extra)
+        assert result.returncode != 0, extra

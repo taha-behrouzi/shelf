@@ -3,22 +3,31 @@
 This MVP candidate is not production approved. The checklist below records what has been implemented and tested in this repository and what still requires independent verification before public exposure.
 
 ## Implemented and covered by automated tests / local verification
-- [x] PostgreSQL-backed rate limiting for login, signup, inquiry submission, product creation and store media upload endpoints (`rate_limit_buckets`).
-- [x] Signed anonymous double-submit CSRF token (`shelf_anon_csrf`), strict Origin/Referer validation, honeypot, and request throttling for anonymous inquiry submissions.
-- [x] CSRF and origin protections for unauthenticated signup/login forms.
-- [x] Authenticated CSRF token bound to the session via HMAC; session token stored only as a hash; logout/relogin revocation and session rotation; expired/invalid cookies are cleared.
-- [x] Safe admin provisioning CLI; no default admin credentials or public admin registration. CLI refuses a second administrator.
-- [x] Concurrency-safe product quota enforcement and Professional expiry transition under a store row lock with idempotent transition.
-- [x] Database-level constraints/partial indexes: unique SKU per store, unique active subscription per store, check constraints for roles/plans/statuses/price/slug, and operational rate-limit buckets (migration `0002`, plus store media columns in `0003`).
-- [x] Complete media lifecycle: render-time WebP re-encoding, size/pixel/decompression-bomb limits, product and store logo/cover replacement/removal cleanup, owner-only product deletion, orphan cleanup CLI, non-guessable keys, path traversal rejection.
-- [x] Automated tests for cross-tenant access, IDOR, CSRF/Origin, XSS, SQL injection search, upload spoofing, session rejection, SKU duplicates, rate limiting, media lifecycle, and signup→onboarding→product→inquiry→admin flow.
-- [x] Structured JSON request logs containing only method/path/status/request ID/duration/client IP; inquiry bodies, contact details, passwords, session/CSRF tokens are not logged.
-- [x] Backup/restore scripts for PostgreSQL and media (`scripts/backup.sh`, `scripts/restore.sh`), including a local restore test into a scratch database.
+- [x] PostgreSQL-backed rate limiting for login (IP + identifier), signup, inquiry submission, product creation, store media upload, and admin password change endpoints (`rate_limit_buckets`).
+- [x] Signed anonymous double-submit CSRF token (`shelf_anon_csrf`), session-bound HMAC CSRF tokens, strict Origin/Referer validation against the canonical configured `PUBLIC_BASE_URL` (not request Host headers), honeypot fields, and request throttling for anonymous inquiry submissions.
+- [x] CSRF and origin protections for unauthenticated signup/login forms and all seller/admin POST forms; bounds checks and constant-time byte comparisons avoid 500s on hostile non-ASCII/huge CSRF values.
+- [x] Opaque DB-backed sessions stored only as hashes; session rotation on signup/login, expiry/revocation, invalid/stale cookie clearing without deleting a newly rotated login cookie; logout revokes the session.
+- [x] Safe admin provisioning CLI (email validation, password length 14–256, table lock against concurrent admin creation, refusal of a second administrator); no default admin credentials or public admin registration.
+- [x] Admin panel protections: admin-only dependencies, plan changes (default `/admin` redirect and `subscription.changed` audit compatibility), visibility changes requiring completed onboarding + active owner, user activation/deactivation blocking admin targets and self, session revocation + store hiding on deactivation (reactivation does not auto-republish), owner-management link query URL-encoding, admin password change verifying current password with >=14 chars, revoking other sessions while preserving the current one, and audit logging for all actions.
+- [x] Seller/admin role isolation across seller pages/APIs; ownership checks for products, images, media, inquiries, and store assets; cross-tenant access and IDOR tests.
+- [x] Concurrency-safe product quota enforcement and Professional expiry transition under row locks, with idempotent transition and database partial unique indexes.
+- [x] Database-level constraints/partial indexes: unique SKU per store, unique active subscription per store, check constraints for roles/plans/statuses/price/slug, and operational rate-limit buckets (migrations `0002` and `0003`).
+- [x] Complete media lifecycle: JPEG/PNG/WebP-only uploads re-encoded to WebP, max 2 MiB source, pixel/decompression-bomb limits, invalid-image errors converted cleanly, product and store logo/cover replacement/removal cleanup, owner-only product deletion, orphan cleanup CLI, non-guessable 48-hex keys, and path traversal rejection.
+- [x] Media access control: public media served only when product/store/onboarded/owner states are active and public; owners retain access to their own files; hidden/deactivated public media returns 404; public media uses private caching and owner/admin responses are `no-store`.
+- [x] Request hardening: 12 MB request body cap enforced for both Content-Length and streamed/chunked bodies (413), bounded search/filter/price/ID/form fields, bounded plan-end dates with overflow handling, safe admin redirect allowlist, collision-safe signup/store slugs (3–63 chars), and bounded admin audit filters.
+- [x] Security headers: CSP with `object-src 'none'` and `frame-ancestors 'none'`, X-Content-Type-Options, Referrer-Policy, X-Frame-Options, Permissions-Policy, CORP, COOP, X-Permitted-Cross-Domain-Policies, `X-Robots-Tag` on private paths, `Cache-Control: no-store` for private/authenticated HTML and responses, and HSTS when `COOKIE_SECURE=true`; uvicorn Server header disabled.
+- [x] Production configuration validation: rejects placeholder/short `APP_SECRET_KEY`, non-HTTPS `PUBLIC_BASE_URL` (including credentials/path/query/fragment/backslash/control chars), `COOKIE_SECURE=false`, invalid `APP_ENV`, and placeholder/weak production database passwords.
+- [x] Compose/deployment hardening: explicit web environment allowlist instead of injecting all of `.env`; database port not published; web bound to `127.0.0.1`; `FORWARDED_ALLOW_IPS` defaults to loopback + private Docker networks and is passed to uvicorn `--proxy-headers`; Caddy profile has a matching 12 MB request body cap; Caddy sets security headers.
+- [x] Structured JSON request logs containing only method/path/status/request ID/duration and normalized client IP; inquiry bodies, contact details, passwords, session/CSRF tokens, and SQL parameters are not logged.
+- [x] Backup/restore scripts for PostgreSQL and media (`scripts/backup.sh`, `scripts/restore.sh`) with `umask 077`, private backup directories, non-empty dump/archive verification, and PostgreSQL readiness wait before restore; includes a local restore test into a scratch database.
+- [x] Automated verification: 23 integration/security tests pass against PostgreSQL; `py_compile`/`compileall` clean; pyright reports 0 errors/warnings for `app`; Compose config validates for default and `production` profile; live smoke test covered signup → onboarding → store media → product → public catalog/store/product → inquiry → seller reply → admin login/plan/visibility/deactivation/reactivation/account password/audit → logout on an isolated database.
 
 ## Still required before public launch
 - [ ] Independent security review/penetration test and legal/business review of the final Persian privacy policy, terms, retention/deletion policy, and account ownership requirements (authorised adult where required).
 - [ ] Configure **encrypted off-server** backups with a retention schedule and run a documented restore drill in the production environment.
 - [ ] Verify Caddy/TLS with a real domain in the target environment. The production profile could not be tested in the current environment because the Caddy image registry returned HTTP 403.
-- [ ] Add browser-level Playwright end-to-end tests if required by launch policy (server-side integration tests exist).
+- [ ] Verify deployment-specific `FORWARDED_ALLOW_IPS` matches the actual reverse-proxy topology so client IPs cannot be spoofed or collapsed to a shared bucket.
+- [ ] Perform dependency vulnerability/SCA scanning and define a secret/key rotation procedure for production launch.
+- [ ] Add browser-level Playwright end-to-end tests if required by launch policy (server-side integration tests and a live HTTP smoke test exist).
 
 Do not infer production readiness from successful startup, a green health endpoint, or the presence of tests.

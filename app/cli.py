@@ -3,7 +3,7 @@ import argparse
 import re
 from getpass import getpass
 from pathlib import Path
-from sqlalchemy import select
+from sqlalchemy import select, text
 from app.config import settings
 from app.db import SessionLocal
 from app.models import User, ProductImage, Store
@@ -12,13 +12,14 @@ from app.security import hash_password
 
 def create_admin():
     email = input("Admin email: ").strip().lower()
-    if "@" not in email or len(email) > 254:
+    if len(email) > 254 or not re.fullmatch(r"[^@\s]+@[^@\s]+\.[^@\s]+", email):
         raise SystemExit("A valid email is required.")
     password = getpass("New admin password (minimum 14 characters): ")
     confirm = getpass("Confirm password: ")
-    if len(password) < 14 or password != confirm:
-        raise SystemExit("Password confirmation failed or password is too short.")
+    if len(password) < 14 or len(password) > 256 or password != confirm:
+        raise SystemExit("Password confirmation failed or password length is invalid.")
     with SessionLocal() as db:
+        db.execute(text("LOCK TABLE users IN EXCLUSIVE MODE"))
         if db.scalar(select(User.id).where(User.role == "admin")):
             raise SystemExit("An administrator already exists. Refusing to create another.")
         if db.scalar(select(User.id).where(User.email == email)):

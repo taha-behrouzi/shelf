@@ -14,10 +14,14 @@ services:
     restart: unless-stopped
   web:
     build: .
-    env_file: .env
     environment:
-      DATABASE_URL: postgresql+psycopg://shelf:${POSTGRES_PASSWORD}@db:5432/shelf
+      APP_ENV: "${APP_ENV:-development}"
+      APP_SECRET_KEY: "${APP_SECRET_KEY:?Set APP_SECRET_KEY in .env}"
+      PUBLIC_BASE_URL: "${PUBLIC_BASE_URL:-http://localhost:8000}"
+      COOKIE_SECURE: "${COOKIE_SECURE:-false}"
+      DATABASE_URL: "postgresql+psycopg://shelf:${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}@db:5432/shelf"
       MEDIA_ROOT: /data/media
+      FORWARDED_ALLOW_IPS: "${FORWARDED_ALLOW_IPS:-127.0.0.1,172.16.0.0/12,10.0.0.0/8,192.168.0.0/16}"
     volumes: [media_data:/data/media]
     depends_on:
       db: {condition: service_healthy}

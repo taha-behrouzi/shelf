@@ -3,6 +3,7 @@ import shutil
 from pathlib import Path
 
 os.environ["MEDIA_ROOT"] = "/tmp/shelf_test_media"
+os.environ["PUBLIC_BASE_URL"] = "http://testserver"
 os.environ.setdefault("APP_SECRET_KEY", "test-secret-key-that-is-long-enough-1234567890")
 
 import pytest
