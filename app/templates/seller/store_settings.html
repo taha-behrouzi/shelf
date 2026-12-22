@@ -1,0 +1,100 @@
+{% extends 'base.html' %}
+{% from '_icons.html' import icon %}
+{% block title %}تنظیمات فروشگاه | شلف{% endblock %}
+{% block content %}
+<section class="section seller-settings-section">
+  <div class="form-header">
+    <a class="back-link" href="/seller/dashboard">{{ icon('arrow-right') }}<span>بازگشت به پنل</span></a>
+    <span class="eyebrow">{{ icon('store') }} مدیریت فروشگاه</span>
+    <h1>تنظیمات فروشگاه</h1>
+    <p class="page-lead">اطلاعات ویترین، راه‌های تماس و وضعیت انتشار فروشگاه را مدیریت کن.</p>
+  </div>
+  {% if not store.onboarding_completed_at %}
+  <div class="admin-hint-box settings-hint">
+    {{ icon('alert') }}
+    <span>هنوز مرحله راه‌اندازی فروشگاه را کامل نکرده‌اید. <a class="table-link" href="/seller/onboarding">تکمیل راه‌اندازی</a></span>
+  </div>
+  {% endif %}
+  <div class="settings-grid">
+    <section class="panel settings-panel">
+      <div class="panel-head">
+        <h2>{{ icon('store') }} اطلاعات فروشگاه</h2>
+      </div>
+      <form class="settings-form" method="post" action="/seller/store/settings">
+        <input type="hidden" name="csrf" value="{{ csrf }}">
+        <div class="form-grid">
+          <label class="field full"><span>نام فروشگاه</span><input name="name" required minlength="2" maxlength="120" value="{{ form.name }}"></label>
+          <label class="field full"><span>توضیحات کوتاه</span><textarea name="description" maxlength="2000" rows="4">{{ form.description }}</textarea></label>
+          <label class="field"><span>دسته‌بندی اصلی</span><select name="category_id" required>{% for c in categories %}<option value="{{ c.id }}" {% if form.category_id|int == c.id %}selected{% endif %}>{{ c.name_fa }}</option>{% endfor %}</select></label>
+          <div class="field">
+            <span>نشانی فروشگاه</span>
+            <div class="store-url"><code dir="ltr">{{ public_base_url }}/{{ store.slug }}</code></div>
+          </div>
+        </div>
+        <div class="form-actions">
+          <p class="muted small-note">نشانی فروشگاه پس از راه‌اندازی قابل تغییر نیست.</p>
+          <button class="btn small" type="submit">{{ icon('check') }}<span>ذخیره اطلاعات</span></button>
+        </div>
+      </form>
+    </section>
+
+    <section class="panel settings-panel">
+      <div class="panel-head">
+        <h2>{{ icon('phone') }} اطلاعات تماس</h2>
+      </div>
+      <p class="panel-note">این اطلاعات در صفحه ویترین و محصولات نمایش داده می‌شود. همه فیلدها اختیاری‌اند.</p>
+      <form class="settings-form" method="post" action="/seller/store/contact">
+        <input type="hidden" name="csrf" value="{{ csrf }}">
+        <div class="form-grid">
+          <label class="field"><span>{{ icon('phone') }} شماره تماس</span><input name="phone" dir="ltr" maxlength="30" value="{{ form.phone }}" placeholder="09120000000"></label>
+          <label class="field"><span>{{ icon('mail') }} ایمیل</span><input name="email" type="email" dir="ltr" maxlength="254" value="{{ form.email }}"></label>
+          <label class="field"><span>{{ icon('instagram') }} اینستاگرام</span><input name="instagram" dir="ltr" maxlength="60" value="{{ form.instagram }}" placeholder="@username"></label>
+          <label class="field"><span>{{ icon('send') }} تلگرام</span><input name="telegram" dir="ltr" maxlength="60" value="{{ form.telegram }}" placeholder="@username"></label>
+          <label class="field full"><span>{{ icon('globe') }} وب‌سایت</span><input name="website" type="url" dir="ltr" maxlength="255" value="{{ form.website }}" placeholder="https://example.com"></label>
+        </div>
+        <div class="form-actions">
+          <p class="muted small-note">برای اینستاگرام و تلگرام فقط شناسه کاربری را وارد کنید.</p>
+          <button class="btn small" type="submit">{{ icon('check') }}<span>ذخیره اطلاعات تماس</span></button>
+        </div>
+      </form>
+    </section>
+
+    <section class="panel settings-panel settings-publish">
+      <div class="panel-head">
+        <h2>{{ icon('eye') }} انتشار و پیش‌نمایش</h2>
+        {% if public_visible %}
+        <span class="badge badge-public">منتشرشده</span>
+        {% elif store.is_published %}
+        <span class="badge badge-warning">محدودشده توسط مدیریت</span>
+        {% else %}
+        <span class="badge badge-hidden">منتشرنشده</span>
+        {% endif %}
+      </div>
+      {% if not store.is_public %}
+      <p class="admin-hint-box">{{ icon('alert') }}<span>نمایش عمومی این فروشگاه توسط مدیریت محدود شده است. تا رفع محدودیت، وضعیت انتشار شما فروشگاه را برای مشتری‌ها نمایش نمی‌دهد.</span></p>
+      {% endif %}
+      {% if not store.onboarding_completed_at %}
+      <p class="admin-hint-box">{{ icon('alert') }}<span>برای انتشار عمومی، ابتدا مرحله راه‌اندازی فروشگاه را کامل کنید.</span></p>
+      {% elif store.is_published %}
+      <p class="panel-note">{% if store.is_public %}فروشگاه شما در حال حاضر برای مشتری‌ها نمایش داده می‌شود. با خارج کردن از انتشار، ویترین و محصولات از دسترس عمومی خارج می‌شوند اما داده‌ها و پیش‌نمایش خصوصی باقی می‌ماند.{% else %}وضعیت انتشار فروشگاه شما فعال است، اما تا رفع محدودیت مدیریت برای مشتری‌ها نمایش داده نمی‌شود. می‌توانید انتشار را متوقف کنید.{% endif %}</p>
+      <form method="post" action="/seller/store/publish">
+        <input type="hidden" name="csrf" value="{{ csrf }}">
+        <input type="hidden" name="action" value="unpublish">
+        <button class="btn ghost small" type="submit">{{ icon('eye-off') }}<span>خارج کردن از انتشار عمومی</span></button>
+      </form>
+      {% else %}
+      <p class="panel-note">فروشگاه شما در حالت پیش‌نویس است و در ویترین عمومی نمایش داده نمی‌شود. پس از انتشار، مشتری‌ها می‌توانند صفحه فروشگاه و محصولات را ببینند.</p>
+      <form method="post" action="/seller/store/publish">
+        <input type="hidden" name="csrf" value="{{ csrf }}">
+        <input type="hidden" name="action" value="publish">
+        <button class="btn small" type="submit">{{ icon('eye') }}<span>انتشار عمومی فروشگاه</span></button>
+      </form>
+      {% endif %}
+      <div class="settings-panel-foot">
+        <a class="btn ghost small" href="/seller/store/preview" target="_blank" rel="noopener">{{ icon('eye') }}<span>مشاهده پیش‌نمایش خصوصی</span></a>
+        {% if public_visible %}<a class="link-arrow" href="/{{ store.slug }}" target="_blank" rel="noopener"><span>مشاهده صفحه عمومی</span>{{ icon('external') }}</a>{% endif %}
+      </div>
+    </section>
+  </div>
+</section>
+{% endblock %}

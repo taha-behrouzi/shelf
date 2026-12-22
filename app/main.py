@@ -101,13 +101,81 @@ ADMIN_NOTICES = {
     "user_enabled": "حساب فروشنده فعال شد. برای نمایش دوباره فروشگاه، وضعیت نمایش را تغییر دهید.",
     "password": "رمز عبور مدیر تغییر کرد و سایر نشست‌های فعال بسته شدند.",
 }
+SELLER_NOTICES = {
+    "settings": "اطلاعات فروشگاه ذخیره شد.",
+    "contact": "اطلاعات تماس فروشگاه ذخیره شد.",
+    "published": "فروشگاه منتشر شد و در ویترین عمومی نمایش داده می‌شود.",
+    "published_limited": "تغییر ذخیره شد، اما نمایش عمومی فروشگاه توسط مدیریت محدود شده است.",
+    "unpublished": "فروشگاه از نمایش عمومی خارج شد. همچنان می‌توانید پیش‌نمایش خصوصی را ببینید.",
+    "profile": "اطلاعات حساب کاربری به‌روزرسانی شد.",
+    "password": "رمز عبور تغییر کرد و سایر نشست‌های فعال بسته شدند.",
+    "product_updated": "محصول به‌روزرسانی شد.",
+}
 AUDIT_LABELS = {
     "subscription.changed": "تغییر پلن اشتراک",
     "store.visibility_changed": "تغییر نمایش فروشگاه",
     "user.deactivated": "غیرفعال‌سازی کاربر",
     "user.activated": "فعال‌سازی کاربر",
     "admin.password_changed": "تغییر رمز مدیر",
+    "seller.password_changed": "تغییر رمز فروشنده",
 }
+PHONE_RE = re.compile(r"^[0-9+\-\s()]{3,30}$")
+EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
+HANDLE_RE = re.compile(r"^[a-z0-9._]{2,60}$")
+TELEGRAM_RE = re.compile(r"^[a-z0-9_]{2,60}$")
+
+
+def public_store_filters():
+    return (
+        Store.is_public == True, Store.is_published == True,
+        Store.onboarding_completed_at.is_not(None), User.is_active == True,
+    )
+
+
+def normalize_contact(phone: str, email: str, instagram: str, telegram: str, website: str):
+    phone_value = phone.strip()
+    if phone_value:
+        if not PHONE_RE.fullmatch(phone_value) or sum(ch.isdigit() for ch in phone_value) < 3:
+            raise ValueError("شماره تماس واردشده معتبر نیست.")
+    email_value = email.strip().lower()
+    if email_value and (len(email_value) > 254 or not EMAIL_RE.fullmatch(email_value)):
+        raise ValueError("ایمیل واردشده معتبر نیست.")
+    instagram_value = instagram.strip().removeprefix("@").lower()
+    if instagram_value and not HANDLE_RE.fullmatch(instagram_value):
+        raise ValueError("شناسه اینستاگرام معتبر نیست.")
+    telegram_value = telegram.strip().removeprefix("@").lower()
+    if telegram_value and not TELEGRAM_RE.fullmatch(telegram_value):
+        raise ValueError("شناسه تلگرام معتبر نیست.")
+    website_value = website.strip()
+    if website_value:
+        if (
+            len(website_value) > 255 or "\\" in website_value
+            or any(ch.isspace() or ord(ch) < 32 or ord(ch) == 127 for ch in website_value)
+            or any(ch in website_value for ch in "\"'<>")
+        ):
+            raise ValueError("نشانی وب‌سایت معتبر نیست.")
+        if "://" not in website_value:
+            website_value = "https://" + website_value
+        if len(website_value) > 255:
+            raise ValueError("نشانی وب‌سایت معتبر نیست.")
+        try:
+            parsed = urlsplit(website_value)
+            port = parsed.port
+        except ValueError:
+            raise ValueError("نشانی وب‌سایت معتبر نیست.")
+        if (
+            parsed.scheme.lower() not in {"http", "https"} or not parsed.hostname
+            or parsed.username is not None or parsed.password is not None
+            or (port is not None and not 1 <= port <= 65535)
+        ):
+            raise ValueError("نشانی وب‌سایت معتبر نیست.")
+    return (
+        phone_value or None,
+        email_value or None,
+        instagram_value or None,
+        telegram_value or None,
+        website_value or None,
+    )
 
 
 def admin_next(raw: str, fallback: str = "/admin") -> str:
@@ -545,8 +613,7 @@ def health_alias(db: Session = Depends(get_db)):
 def home(request: Request, db: Session = Depends(get_db)):
     products = db.scalars(
         select(Product).join(Store).join(User, User.id == Store.owner_user_id).where(
-            Product.is_active == True, Store.is_public == True,
-            Store.onboarding_completed_at.is_not(None), User.is_active == True,
+            Product.is_active == True, *public_store_filters(),
         ).order_by(Product.created_at.desc()).limit(8)
     ).all()
     return page(request, "public/home.html", products=products)
@@ -610,7 +677,7 @@ def signup(
         db.add(user)
         db.flush()
         slug = unique_store_slug(db, store_name)
-        store = Store(owner_user_id=user.id, name=store_name, slug=slug, is_public=False)
+        store = Store(owner_user_id=user.id, name=store_name, slug=slug, is_public=False, is_published=False)
         db.add(store)
         db.flush()
         db.add(Subscription(store_id=store.id, plan="free", status="active", product_limit=10))
@@ -747,6 +814,7 @@ def onboarding(
     store.primary_category_id = category_id
     store.onboarding_completed_at = datetime.now(timezone.utc)
     store.is_public = True
+    store.is_published = True
     try:
         db.commit()
     except IntegrityError:
@@ -772,7 +840,13 @@ def dashboard(request: Request, user: User = Depends(require_user), db: Session 
     inquiries = db.scalars(
         select(Inquiry).where(Inquiry.store_id == store.id).order_by(Inquiry.created_at.desc()).limit(5)
     ).all()
-    return page(request, "seller/dashboard.html", store=store, products=products, inquiries=inquiries, sub=sub, error=error)
+    public_visible = bool(
+        store.is_public and store.is_published and store.onboarding_completed_at and user.is_active
+    )
+    return page(
+        request, "seller/dashboard.html", store=store, products=products, inquiries=inquiries,
+        sub=sub, error=error, public_visible=public_visible,
+    )
 
 
 @app.post("/seller/store/media")
@@ -824,8 +898,134 @@ async def store_media(
     return RedirectResponse("/seller/dashboard", 303)
 
 
-@app.get("/seller/products")
-def products_page(request: Request, user: User = Depends(require_user), db: Session = Depends(get_db)):
+def store_settings_page(request, user_id: int, db: Session, error: str | None = None, notice: str | None = None, form: dict | None = None):
+    store = db.scalar(select(Store).where(Store.owner_user_id == user_id))
+    if not store:
+        raise HTTPException(404)
+    categories = db.scalars(select(Category).order_by(Category.id)).all()
+    values = {
+        "name": store.name,
+        "description": store.description or "",
+        "category_id": store.primary_category_id or 0,
+        "phone": store.contact_phone or "",
+        "email": store.contact_email or "",
+        "instagram": store.contact_instagram or "",
+        "telegram": store.contact_telegram or "",
+        "website": store.contact_website or "",
+    }
+    if form:
+        values.update(form)
+    public_visible = bool(
+        store.is_public and store.is_published and store.onboarding_completed_at
+    )
+    return page(
+        request, "seller/store_settings.html", store=store, categories=categories,
+        form=values, error=error, notice=notice, public_visible=public_visible,
+    )
+
+
+@app.get("/seller/store/settings")
+def store_settings(
+    request: Request, ok: str = "", user: User = Depends(require_user), db: Session = Depends(get_db),
+):
+    if user.role != "seller":
+        raise HTTPException(404)
+    return store_settings_page(request, user.id, db, notice=SELLER_NOTICES.get(ok))
+
+
+@app.post("/seller/store/settings")
+def store_settings_update(
+    request: Request, name: str = Form(...), description: str = Form(""),
+    category_id: int = Form(...), csrf: str = Form(...), user: User = Depends(require_user),
+    db: Session = Depends(get_db),
+):
+    check_csrf(request, csrf)
+    if user.role != "seller":
+        raise HTTPException(404)
+    enforce_rate_limit(db, request, "store-settings", 60, 3600, identity=str(user.id))
+    lock_active_seller(db, user)
+    store = db.scalar(select(Store).where(Store.owner_user_id == user.id).with_for_update())
+    if not store:
+        raise HTTPException(404)
+    form = {"name": name, "description": description, "category_id": category_id}
+    if (
+        len(name.strip()) < 2 or len(name) > 120 or len(description) > 2000
+        or not valid_category_id(category_id) or db.get(Category, category_id) is None
+    ):
+        return store_settings_page(
+            request, user.id, db, error="اطلاعات فروشگاه یا دسته‌بندی معتبر نیست.", form=form,
+        )
+    store.name = name.strip()
+    store.description = description.strip()
+    store.primary_category_id = category_id
+    db.commit()
+    return RedirectResponse("/seller/store/settings?ok=settings", 303)
+
+
+@app.post("/seller/store/contact")
+def store_contact_update(
+    request: Request, phone: str = Form(""), email: str = Form(""), instagram: str = Form(""),
+    telegram: str = Form(""), website: str = Form(""), csrf: str = Form(...),
+    user: User = Depends(require_user), db: Session = Depends(get_db),
+):
+    check_csrf(request, csrf)
+    if user.role != "seller":
+        raise HTTPException(404)
+    enforce_rate_limit(db, request, "store-settings", 60, 3600, identity=str(user.id))
+    lock_active_seller(db, user)
+    store = db.scalar(select(Store).where(Store.owner_user_id == user.id).with_for_update())
+    if not store:
+        raise HTTPException(404)
+    form = {
+        "phone": phone, "email": email, "instagram": instagram,
+        "telegram": telegram, "website": website,
+    }
+    try:
+        phone_value, email_value, instagram_value, telegram_value, website_value = normalize_contact(
+            phone, email, instagram, telegram, website
+        )
+    except ValueError as exc:
+        return store_settings_page(request, user.id, db, error=str(exc), form=form)
+    store.contact_phone = phone_value
+    store.contact_email = email_value
+    store.contact_instagram = instagram_value
+    store.contact_telegram = telegram_value
+    store.contact_website = website_value
+    db.commit()
+    return RedirectResponse("/seller/store/settings?ok=contact", 303)
+
+
+@app.post("/seller/store/publish")
+def store_publish(
+    request: Request, action: str = Form(...), csrf: str = Form(...),
+    user: User = Depends(require_user), db: Session = Depends(get_db),
+):
+    check_csrf(request, csrf)
+    if user.role != "seller":
+        raise HTTPException(404)
+    if action not in {"publish", "unpublish"}:
+        raise HTTPException(400)
+    enforce_rate_limit(db, request, "store-settings", 60, 3600, identity=str(user.id))
+    lock_active_seller(db, user)
+    store = db.scalar(select(Store).where(Store.owner_user_id == user.id).with_for_update())
+    if not store:
+        raise HTTPException(404)
+    if action == "publish":
+        if not store.onboarding_completed_at:
+            return store_settings_page(
+                request, user.id, db, error="برای انتشار فروشگاه ابتدا مرحله راه‌اندازی را کامل کنید.",
+            )
+        store.is_published = True
+        code = "published" if store.is_public else "published_limited"
+    else:
+        store.is_published = False
+        code = "unpublished"
+    db.commit()
+    return RedirectResponse(f"/seller/store/settings?ok={code}", 303)
+
+
+@app.get("/seller/store/preview")
+def store_preview(request: Request, user: User = Depends(require_user), db: Session = Depends(get_db)):
     if user.role != "seller":
         raise HTTPException(404)
     store = owner_store(db, user)
@@ -834,14 +1034,190 @@ def products_page(request: Request, user: User = Depends(require_user), db: Sess
             Product.store_id == store.id, Product.is_active == True
         ).order_by(Product.created_at.desc())
     ).unique().all()
-    return page(request, "seller/products.html", store=store, products=products)
+    return page(request, "public/store.html", store=store, products=products, preview=True)
+
+
+@app.get("/seller/store/preview/p/{product_id}")
+def store_preview_product(
+    request: Request, product_id: int = Path(ge=1, le=DB_ID_MAX),
+    user: User = Depends(require_user), db: Session = Depends(get_db),
+):
+    if user.role != "seller":
+        raise HTTPException(404)
+    store = owner_store(db, user)
+    product = db.scalar(
+        select(Product).options(joinedload(Product.images), joinedload(Product.category)).where(
+            Product.id == product_id, Product.store_id == store.id, Product.is_active == True
+        )
+    )
+    if not product:
+        raise HTTPException(404)
+    return page(request, "public/product.html", store=store, product=product, preview=True)
+
+
+def seller_account_page(request, user_id: int, db: Session, error: str | None = None, notice: str | None = None):
+    account = db.get(User, user_id)
+    if not account or account.role != "seller":
+        raise HTTPException(404)
+    now = datetime.now(timezone.utc)
+    active_sessions = db.scalar(select(func.count(AuthSession.id)).where(
+        AuthSession.user_id == user_id, AuthSession.revoked_at.is_(None),
+        AuthSession.expires_at > now, AuthSession.last_seen_at > now - timedelta(minutes=30),
+    )) or 0
+    return page(
+        request, "seller/account.html", account=account, active_sessions=active_sessions,
+        error=error, notice=notice,
+    )
+
+
+@app.get("/seller/account")
+def seller_account(
+    request: Request, ok: str = "", user: User = Depends(require_user), db: Session = Depends(get_db),
+):
+    if user.role != "seller":
+        raise HTTPException(404)
+    return seller_account_page(request, user.id, db, notice=SELLER_NOTICES.get(ok))
+
+
+@app.post("/seller/account/profile")
+def seller_profile_update(
+    request: Request, full_name: str = Form(...), instagram_handle: str = Form(...),
+    email: str = Form(""), csrf: str = Form(...), user: User = Depends(require_user),
+    db: Session = Depends(get_db),
+):
+    check_csrf(request, csrf)
+    if user.role != "seller":
+        raise HTTPException(404)
+    enforce_rate_limit(db, request, "account-settings", 30, 3600, identity=str(user.id))
+    lock_active_seller(db, user)
+    target = db.scalar(select(User).where(
+        User.id == user.id, User.is_active == True
+    ).with_for_update())
+    if not target:
+        raise HTTPException(404)
+    target_id = target.id
+    name = full_name.strip()
+    handle = instagram_handle.strip().removeprefix("@").lower()
+    email_value = email.strip().lower()
+    if len(name) < 2 or len(name) > 120 or not HANDLE_RE.fullmatch(handle):
+        return seller_account_page(
+            request, target_id, db, error="نام یا شناسه اینستاگرام واردشده معتبر نیست.",
+        )
+    if email_value and (len(email_value) > 254 or not EMAIL_RE.fullmatch(email_value)):
+        return seller_account_page(request, target_id, db, error="ایمیل واردشده معتبر نیست.")
+    duplicate_conditions = [func.lower(User.instagram_handle) == handle]
+    if email_value:
+        duplicate_conditions.append(func.lower(User.email) == email_value)
+    duplicate = db.scalar(select(User.id).where(
+        User.id != target_id, or_(*duplicate_conditions)
+    ))
+    if duplicate is not None:
+        return seller_account_page(
+            request, target_id, db, error="این شناسه اینستاگرام یا ایمیل قبلاً ثبت شده است.",
+        )
+    target.full_name = name
+    target.instagram_handle = handle
+    target.email = email_value or None
+    try:
+        db.commit()
+    except IntegrityError:
+        db.rollback()
+        return seller_account_page(
+            request, target_id, db, error="این شناسه اینستاگرام یا ایمیل قبلاً ثبت شده است.",
+        )
+    return RedirectResponse("/seller/account?ok=profile", 303)
+
+
+@app.post("/seller/account/password")
+def seller_password(
+    request: Request, current_password: str = Form(...), new_password: str = Form(...),
+    confirm_password: str = Form(...), csrf: str = Form(...),
+    user: User = Depends(require_user), db: Session = Depends(get_db),
+):
+    check_csrf(request, csrf)
+    if user.role != "seller":
+        raise HTTPException(404)
+    enforce_rate_limit(db, request, "seller-password", 10, 3600, identity=str(user.id))
+    target = db.scalar(select(User).where(
+        User.id == user.id, User.is_active == True
+    ).with_for_update())
+    if not target:
+        raise HTTPException(404)
+    target_id = target.id
+    if len(current_password) > MAX_PASSWORD_LENGTH or not verify_password(target.password_hash, current_password):
+        return seller_account_page(request, target_id, db, error="رمز عبور فعلی اشتباه است.")
+    if len(new_password) < 8 or len(new_password) > MAX_PASSWORD_LENGTH:
+        return seller_account_page(
+            request, target_id, db, error="رمز عبور جدید باید حداقل ۸ کاراکتر باشد.",
+        )
+    if len(confirm_password) > MAX_PASSWORD_LENGTH or new_password != confirm_password:
+        return seller_account_page(request, target_id, db, error="تکرار رمز عبور جدید مطابقت ندارد.")
+    if new_password == current_password:
+        return seller_account_page(request, target_id, db, error="رمز عبور جدید باید با رمز فعلی متفاوت باشد.")
+    target.password_hash = hash_password(new_password)
+    now = datetime.now(timezone.utc)
+    conditions = [AuthSession.user_id == target_id, AuthSession.revoked_at.is_(None)]
+    current_session = request.state.auth_session
+    if current_session is not None:
+        conditions.append(AuthSession.id != current_session.id)
+    db.execute(update(AuthSession).where(*conditions).values(revoked_at=now))
+    db.add(AuditLog(
+        actor_user_id=target_id, action="seller.password_changed",
+        entity_type="user", entity_id=str(target_id),
+    ))
+    db.commit()
+    return RedirectResponse("/seller/account?ok=password", 303)
+
+
+@app.get("/seller/products")
+def products_page(
+    request: Request, ok: str = "", user: User = Depends(require_user), db: Session = Depends(get_db),
+):
+    if user.role != "seller":
+        raise HTTPException(404)
+    store = owner_store(db, user)
+    products = db.scalars(
+        select(Product).options(joinedload(Product.images)).where(
+            Product.store_id == store.id, Product.is_active == True
+        ).order_by(Product.created_at.desc())
+    ).unique().all()
+    return page(
+        request, "seller/products.html", store=store, products=products,
+        notice=SELLER_NOTICES.get(ok),
+    )
+
+
+def product_form_page(request, categories, product=None, error: str | None = None):
+    return page(
+        request, "seller/product_form.html", categories=categories, product=product, error=error,
+    )
 
 
 @app.get("/seller/products/new")
 def product_new(request: Request, user: User = Depends(require_user), db: Session = Depends(get_db)):
     if user.role != "seller":
         raise HTTPException(404)
-    return page(request, "seller/product_form.html", categories=db.scalars(select(Category)).all(), product=None)
+    return product_form_page(request, db.scalars(select(Category).order_by(Category.id)).all())
+
+
+@app.get("/seller/products/{product_id}/edit")
+def product_edit_page(
+    request: Request, product_id: int = Path(ge=1, le=DB_ID_MAX),
+    user: User = Depends(require_user), db: Session = Depends(get_db),
+):
+    if user.role != "seller":
+        raise HTTPException(404)
+    store = owner_store(db, user)
+    product = db.scalar(
+        select(Product).options(joinedload(Product.images), joinedload(Product.category)).where(
+            Product.id == product_id, Product.store_id == store.id, Product.is_active == True
+        )
+    )
+    if not product:
+        raise HTTPException(404)
+    return product_form_page(
+        request, db.scalars(select(Category).order_by(Category.id)).all(), product=product,
+    )
 
 
 @app.post("/seller/products/new")
@@ -863,21 +1239,21 @@ async def product_create(
     ) or 0
     cats = db.scalars(select(Category)).all()
     if sub.plan == "free" and count >= 10:
-        return page(request, "seller/product_form.html", categories=cats, error="در پلن رایگان حداکثر ۱۰ محصول فعال دارید.")
+        return product_form_page(request, cats, error="در پلن رایگان حداکثر ۱۰ محصول فعال دارید.")
     if (
         len(title.strip()) < 1 or len(title) > 160 or len(description) > 5000
         or price_toman <= 0 or price_toman > MAX_PRICE_TOMAN
         or not valid_category_id(category_id) or not db.get(Category, category_id)
         or not 1 <= len(images) <= 5
     ):
-        return page(request, "seller/product_form.html", categories=cats, error="اطلاعات محصول یا تعداد تصاویر معتبر نیست.")
+        return product_form_page(request, cats, error="اطلاعات محصول یا تعداد تصاویر معتبر نیست.")
     sku_value = sku.strip() or None
     if len(sku_value or "") > 64:
-        return page(request, "seller/product_form.html", categories=cats, error="کد محصول بیش از حد طولانی است.")
+        return product_form_page(request, cats, error="کد محصول بیش از حد طولانی است.")
     if sku_value and db.scalar(select(Product.id).where(
         Product.store_id == store.id, func.lower(Product.sku) == sku_value.lower()
     )):
-        return page(request, "seller/product_form.html", categories=cats, error="این کد محصول قبلاً در فروشگاه استفاده شده است.")
+        return product_form_page(request, cats, error="این کد محصول قبلاً در فروشگاه استفاده شده است.")
     keys = []
     try:
         for up in images:
@@ -896,18 +1272,119 @@ async def product_create(
         db.rollback()
         for key, _ in keys:
             (MEDIA / key).unlink(missing_ok=True)
-        return page(request, "seller/product_form.html", categories=cats, error=str(exc))
+        return product_form_page(request, cats, error=str(exc))
     except IntegrityError:
         db.rollback()
         for key, _ in keys:
             (MEDIA / key).unlink(missing_ok=True)
-        return page(request, "seller/product_form.html", categories=cats, error="اطلاعات محصول تکراری یا نامعتبر است.")
+        return product_form_page(request, cats, error="اطلاعات محصول تکراری یا نامعتبر است.")
     except Exception:
         db.rollback()
         for key, _ in keys:
             (MEDIA / key).unlink(missing_ok=True)
         raise
     return RedirectResponse("/seller/products", 303)
+
+
+@app.post("/seller/products/{product_id}/edit")
+async def product_update(
+    request: Request, product_id: int = Path(ge=1, le=DB_ID_MAX),
+    title: str = Form(...), description: str = Form(""), price_toman: int = Form(...),
+    category_id: int = Form(...), sku: str = Form(""), is_available: bool = Form(False),
+    csrf: str = Form(...), remove_image_ids: list[int] | None = Form(None),
+    images: list[UploadFile] | None = File(None), user: User = Depends(require_user),
+    db: Session = Depends(get_db),
+):
+    check_csrf(request, csrf)
+    if user.role != "seller":
+        raise HTTPException(404)
+    new_uploads = [upload for upload in (images or []) if upload.filename]
+    if new_uploads:
+        enforce_rate_limit(db, request, "upload", 30, 3600, identity=str(user.id))
+    lock_active_seller(db, user)
+    store = owner_store(db, user)
+    store_id = store.id
+    db.scalar(select(Store.id).where(Store.id == store_id).with_for_update())
+    product = db.scalar(
+        select(Product).options(joinedload(Product.images), joinedload(Product.category)).where(
+            Product.id == product_id, Product.store_id == store_id, Product.is_active == True
+        )
+    )
+    if not product:
+        raise HTTPException(404)
+    cats = db.scalars(select(Category).order_by(Category.id)).all()
+    existing = list(product.images)
+    remove_ids = set(remove_image_ids or [])
+    if not remove_ids.issubset({img.id for img in existing}):
+        return product_form_page(request, cats, product=product, error="تصویر انتخاب‌شده برای حذف معتبر نیست.")
+    removed_images = [img for img in existing if img.id in remove_ids]
+    remaining = [img for img in existing if img.id not in remove_ids]
+    if (
+        len(title.strip()) < 1 or len(title) > 160 or len(description) > 5000
+        or price_toman <= 0 or price_toman > MAX_PRICE_TOMAN
+        or not valid_category_id(category_id) or db.get(Category, category_id) is None
+        or not 1 <= len(remaining) + len(new_uploads) <= 5
+    ):
+        return product_form_page(request, cats, product=product, error="اطلاعات محصول یا تعداد تصاویر معتبر نیست.")
+    sku_value = sku.strip() or None
+    if len(sku_value or "") > 64:
+        return product_form_page(request, cats, product=product, error="کد محصول بیش از حد طولانی است.")
+    if sku_value and db.scalar(select(Product.id).where(
+        Product.store_id == store_id, Product.id != product_id,
+        func.lower(Product.sku) == sku_value.lower()
+    )):
+        return product_form_page(request, cats, product=product, error="این کد محصول قبلاً در فروشگاه استفاده شده است.")
+    keys = []
+    old_keys = [img.storage_key for img in removed_images]
+    try:
+        for upload in new_uploads:
+            key, size = await run_in_threadpool(save_image, upload)
+            keys.append((key, size))
+        product.title = title.strip()
+        product.description = description.strip()
+        product.price_toman = price_toman
+        product.category_id = category_id
+        product.sku = sku_value
+        product.is_available = is_available
+        product.updated_at = datetime.now(timezone.utc)
+        for img in removed_images:
+            product.images.remove(img)
+        for idx, img in enumerate(product.images):
+            img.sort_order = idx
+        base_order = len(product.images)
+        for idx, (key, size) in enumerate(keys):
+            product.images.append(ProductImage(
+                storage_key=key, size_bytes=size, sort_order=base_order + idx,
+            ))
+        db.commit()
+    except ValueError as exc:
+        db.rollback()
+        for key, _ in keys:
+            (MEDIA / key).unlink(missing_ok=True)
+        current = db.scalar(
+            select(Product).options(joinedload(Product.images)).where(
+                Product.id == product_id, Product.store_id == store_id, Product.is_active == True
+            )
+        )
+        return product_form_page(request, cats, product=current, error=str(exc))
+    except IntegrityError:
+        db.rollback()
+        for key, _ in keys:
+            (MEDIA / key).unlink(missing_ok=True)
+        current = db.scalar(
+            select(Product).options(joinedload(Product.images)).where(
+                Product.id == product_id, Product.store_id == store_id, Product.is_active == True
+            )
+        )
+        return product_form_page(request, cats, product=current, error="اطلاعات محصول تکراری یا نامعتبر است.")
+    except Exception:
+        db.rollback()
+        for key, _ in keys:
+            (MEDIA / key).unlink(missing_ok=True)
+        raise
+    for key in old_keys:
+        (MEDIA / key).unlink(missing_ok=True)
+    return RedirectResponse("/seller/products?ok=product_updated", 303)
 
 
 @app.post("/seller/products/{product_id}/delete")
@@ -987,8 +1464,7 @@ def catalog(
     query = select(Product).join(Store).join(User, User.id == Store.owner_user_id).options(
         joinedload(Product.images), joinedload(Product.store), joinedload(Product.category)
     ).where(
-        Product.is_active == True, Store.is_public == True,
-        Store.onboarding_completed_at.is_not(None), User.is_active == True,
+        Product.is_active == True, *public_store_filters(),
     )
     if q:
         query = query.where(or_(
@@ -1037,7 +1513,7 @@ def media(request: Request, key: str, db: Session = Depends(get_db)):
     public_asset = False
     product_image = db.execute(
         select(
-            Store.owner_user_id, Product.is_active, Store.is_public,
+            Store.owner_user_id, Product.is_active, Store.is_public, Store.is_published,
             Store.onboarding_completed_at, User.is_active,
         ).select_from(ProductImage)
         .join(Product, Product.id == ProductImage.product_id)
@@ -1046,25 +1522,25 @@ def media(request: Request, key: str, db: Session = Depends(get_db)):
         .where(ProductImage.storage_key == key)
     ).first()
     if product_image is not None:
-        owner_id, product_active, store_public, onboarded, owner_active = product_image
+        owner_id, product_active, store_public, store_published, onboarded, owner_active = product_image
         if requester is not None and requester.role == "seller" and requester.id == owner_id:
             allowed = True
-        elif product_active and store_public and onboarded is not None and owner_active:
+        elif product_active and store_public and store_published and onboarded is not None and owner_active:
             allowed = True
             public_asset = True
     else:
         store_asset = db.execute(
             select(
-                Store.owner_user_id, Store.is_public,
+                Store.owner_user_id, Store.is_public, Store.is_published,
                 Store.onboarding_completed_at, User.is_active,
             ).select_from(Store).join(User, User.id == Store.owner_user_id)
             .where(or_(Store.logo_key == key, Store.cover_key == key))
         ).first()
         if store_asset is not None:
-            owner_id, store_public, onboarded, owner_active = store_asset
+            owner_id, store_public, store_published, onboarded, owner_active = store_asset
             if requester is not None and requester.role == "seller" and requester.id == owner_id:
                 allowed = True
-            elif store_public and onboarded is not None and owner_active:
+            elif store_public and store_published and onboarded is not None and owner_active:
                 allowed = True
                 public_asset = True
     if not allowed:
@@ -1082,9 +1558,7 @@ def admin_home(request: Request, ok: str = "", user: User = Depends(require_admi
     )
     total_stores = db.scalar(select(func.count(Store.id))) or 0
     public_stores = db.scalar(
-        select(func.count(Store.id)).join(User, User.id == Store.owner_user_id).where(
-            Store.is_public == True, Store.onboarding_completed_at.is_not(None), User.is_active == True,
-        )
+        select(func.count(Store.id)).join(User, User.id == Store.owner_user_id).where(*public_store_filters())
     ) or 0
     pending_stores = db.scalar(
         select(func.count(Store.id)).where(Store.onboarding_completed_at.is_(None))
@@ -1114,7 +1588,7 @@ def admin_home(request: Request, ok: str = "", user: User = Depends(require_admi
     recent_cards = [{
         "store": s,
         "pro": subscription_is_pro(subs.get(s.id), now),
-        "public": bool(s.is_public and s.onboarding_completed_at and s.owner.is_active),
+        "public": bool(s.is_public and s.is_published and s.onboarding_completed_at and s.owner.is_active),
     } for s in recent_stores]
     log_rows = db.execute(
         select(AuditLog, User).outerjoin(User, User.id == AuditLog.actor_user_id)
@@ -1160,11 +1634,13 @@ def admin_stores(
         conditions.append(Store.id.not_in(pro_store_ids))
     if visibility == "public":
         conditions.append(and_(
-            Store.is_public == True, Store.onboarding_completed_at.is_not(None), User.is_active == True,
+            Store.is_public == True, Store.is_published == True,
+            Store.onboarding_completed_at.is_not(None), User.is_active == True,
         ))
     elif visibility == "hidden":
         conditions.append(or_(
-            Store.is_public == False, Store.onboarding_completed_at.is_(None), User.is_active == False,
+            Store.is_public == False, Store.is_published == False,
+            Store.onboarding_completed_at.is_(None), User.is_active == False,
         ))
     if onboarding == "done":
         conditions.append(Store.onboarding_completed_at.is_not(None))
@@ -1219,7 +1695,10 @@ def admin_stores(
             "inquiries": inq_total, "new_inquiries": inq_new,
             "owner_active": store.owner.is_active,
             "onboarded": store.onboarding_completed_at is not None,
-            "public": bool(store.is_public and store.onboarding_completed_at and store.owner.is_active),
+            "published": bool(store.is_published),
+            "public": bool(
+                store.is_public and store.is_published and store.onboarding_completed_at and store.owner.is_active
+            ),
         })
     pagination_query = urlencode({
         "q": q, "plan": plan, "visibility": visibility, "onboarding": onboarding,
@@ -1272,7 +1751,10 @@ def admin_store_detail(
     return page(
         request, "admin/store_detail.html", store=store, owner_active=store.owner.is_active,
         onboarded=store.onboarding_completed_at is not None,
-        public=bool(store.is_public and store.onboarding_completed_at and store.owner.is_active),
+        published=bool(store.is_published),
+        public=bool(
+            store.is_public and store.is_published and store.onboarding_completed_at and store.owner.is_active
+        ),
         current_sub=current_sub, is_pro=is_pro, subscriptions=subscriptions,
         ends_label=ends_label,
         ends_input=ends_at_input(current_sub, now), products=products,
@@ -1518,8 +2000,7 @@ def admin_password(
 @app.get("/{slug}/p/{product_id}")
 def product_public(request: Request, slug: str, product_id: int = Path(ge=1, le=DB_ID_MAX), db: Session = Depends(get_db)):
     store = db.scalar(select(Store).join(User, User.id == Store.owner_user_id).where(
-        Store.slug == slug, Store.is_public == True,
-        Store.onboarding_completed_at.is_not(None), User.is_active == True,
+        Store.slug == slug, *public_store_filters(),
     ))
     if not store:
         raise HTTPException(404)
@@ -1545,8 +2026,7 @@ def inquire(
         raise HTTPException(403, "درخواست نامعتبر است.")
     enforce_rate_limit(db, request, "inquiry", 20, 900)
     store = db.scalar(select(Store).join(User, User.id == Store.owner_user_id).where(
-        Store.slug == slug, Store.is_public == True,
-        Store.onboarding_completed_at.is_not(None), User.is_active == True,
+        Store.slug == slug, *public_store_filters(),
     ))
     if not store:
         raise HTTPException(404)
@@ -1581,8 +2061,7 @@ def inquire(
 @app.get("/{slug}")
 def store_public(request: Request, slug: str, db: Session = Depends(get_db)):
     store = db.scalar(select(Store).join(User, User.id == Store.owner_user_id).where(
-        Store.slug == slug, Store.is_public == True,
-        Store.onboarding_completed_at.is_not(None), User.is_active == True,
+        Store.slug == slug, *public_store_filters(),
     ))
     if not store:
         raise HTTPException(404)

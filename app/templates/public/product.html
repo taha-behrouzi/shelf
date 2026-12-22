@@ -1,11 +1,28 @@
 {% extends 'base.html' %}
 {% from '_icons.html' import icon %}
+{% from '_macros.html' import contact_links %}
+{% set is_preview = preview|default(false) %}
 {% block title %}{{ product.title }} | {{ store.name }}{% endblock %}
 {% block content %}
 <section class="detail-section">
   <div class="detail-top">
-    <a class="back-link" href="/{{ store.slug }}">{{ icon('arrow-right') }}<span>{{ store.name }}</span></a>
+    <a class="back-link" href="{% if is_preview %}/seller/store/preview{% else %}/{{ store.slug }}{% endif %}">{{ icon('arrow-right') }}<span>{{ store.name }}</span></a>
   </div>
+  {% if is_preview %}
+  <div class="preview-banner" role="status">
+    <div class="preview-banner-copy">
+      {{ icon('eye') }}
+      <div>
+        <b>پیش‌نمایش خصوصی محصول</b>
+        <span>این صفحه فقط برای شما قابل مشاهده است؛ فرم درخواست در پیش‌نمایش غیرفعال است.</span>
+      </div>
+    </div>
+    <div class="preview-banner-actions">
+      <a class="btn ghost small" href="/seller/store/preview">{{ icon('store') }}<span>بازگشت به ویترین</span></a>
+      <a class="btn small" href="/seller/products/{{ product.id }}/edit">{{ icon('edit') }}<span>ویرایش محصول</span></a>
+    </div>
+  </div>
+  {% endif %}
   <div class="detail">
     <div class="product-gallery">
       {% if product.images %}
@@ -24,6 +41,7 @@
     <div class="product-info">
       <span class="eyebrow">{{ icon('store') }} {{ store.name }}</span>
       <h1>{{ product.title }}</h1>
+      {{ contact_links(store) }}
       <p class="product-desc">{{ product.description }}</p>
       <div class="price-row">
         <h2 class="price">{{ '{:,}'.format(product.price_toman) }} تومان</h2>
@@ -36,6 +54,7 @@
       {% if request.query_params.get('sent') %}
       <div class="success" role="status">{{ icon('check') }}<span>درخواست شما ثبت شد. فروشنده از طریق اطلاعات تماس واردشده با شما ارتباط می‌گیرد.</span></div>
       {% endif %}
+      {% if not is_preview %}
       <form class="inquiry-card" method="post" action="/{{ store.slug }}/p/{{ product.id }}/inquire">
         <input type="hidden" name="csrf" value="{{ anon_csrf }}">
         <div class="form-head">
@@ -58,6 +77,7 @@
           <small>این فرم سفارش قطعی یا پرداخت نیست؛ پیام برای فروشنده ثبت می‌شود.</small>
         </div>
       </form>
+      {% endif %}
     </div>
   </div>
 </section>

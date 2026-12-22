@@ -76,6 +76,7 @@
           <span class="badge {{ 'badge-pro' if c.pro else 'badge-free' }}">{{ 'حرفه‌ای' if c.pro else 'رایگان' }}</span>
           <span class="badge {{ 'badge-public' if c.public else 'badge-hidden' }}">{{ 'عمومی' if c.public else 'پنهان' }}</span>
           {% if not c.owner_active %}<span class="badge badge-disabled">کاربر غیرفعال</span>{% endif %}
+          {% if c.onboarded and not c.published %}<span class="badge badge-warning">توقف انتشار</span>{% endif %}
         </div>
       </div>
 
@@ -110,7 +111,7 @@
       </form>
 
       <div class="store-admin-actions">
-        {% if c.public %}
+        {% if s.is_public and c.onboarded and c.owner_active %}
         <form method="post" action="/admin/stores/{{ s.id }}/visibility">
           <input type="hidden" name="csrf" value="{{ csrf }}">
           <input type="hidden" name="next" value="/admin/stores">

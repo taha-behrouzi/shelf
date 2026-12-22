@@ -9,6 +9,7 @@ from pathlib import Path
 from PIL import Image
 from fastapi.testclient import TestClient
 from sqlalchemy import func, select
+from sqlalchemy.orm import joinedload
 from starlette.requests import Request
 
 import pytest
@@ -1063,3 +1064,862 @@ def test_config_validation_rejects_unsafe_production_values():
     ):
         result = run(extra)
         assert result.returncode != 0, extra
+
+
+def test_store_settings_contact_display_and_validation(client):
+    assert signup(client, handle="settingsseller", store="Old Name").status_code == 303
+    assert onboard(client, slug="settings-store", name="Old Name").status_code == 303
+    with SessionLocal() as db:
+        store = db.scalar(select(Store).where(Store.slug == "settings-store"))
+        assert store is not None
+        store_id = store.id
+        original_onboarded = store.onboarding_completed_at
+        cat_ids = db.scalars(select(Category.id).order_by(Category.id)).all()
+        assert len(cat_ids) >= 2
+        first_cat_id, new_cat_id = cat_ids[0], cat_ids[1]
+        assert store.primary_category_id == first_cat_id
+        new_cat_slug = db.scalar(select(Category.slug).where(Category.id == new_cat_id))
+        assert new_cat_slug is not None
+
+    settings = client.get("/seller/store/settings")
+    assert settings.status_code == 200
+    for snippet in (
+        'action="/seller/store/settings"', 'action="/seller/store/contact"',
+        'action="/seller/store/publish"', "/seller/store/preview",
+    ):
+        assert snippet in settings.text
+    token = csrf_from(settings.text)
+
+    settings_payload = {
+        "name": "Valid Store", "description": "Valid description",
+        "category_id": str(new_cat_id), "csrf": token,
+    }
+    assert client.post(
+        "/seller/store/settings", data={**settings_payload, "csrf": "bad"}, headers=headers(),
+    ).status_code == 403
+    assert client.post(
+        "/seller/store/settings", data=settings_payload, headers=headers("http://evil.example"),
+    ).status_code == 403
+    for patch in (
+        {"name": "A"}, {"name": "x" * 121}, {"description": "x" * 2001},
+        {"category_id": "999999"}, {"category_id": "0"},
+    ):
+        r = client.post(
+            "/seller/store/settings", data={**settings_payload, **patch}, headers=headers(),
+        )
+        assert r.status_code == 200 and "اطلاعات فروشگاه یا دسته‌بندی معتبر نیست." in r.text
+    with SessionLocal() as db:
+        unchanged = db.get(Store, store_id)
+        assert unchanged is not None
+        assert unchanged.name == "Old Name" and unchanged.primary_category_id == first_cat_id
+
+    r = client.post(
+        "/seller/store/settings",
+        data={
+            "name": "New <b>Name</b>", "description": "توضیح <script>alert(1)</script>",
+            "category_id": str(new_cat_id), "csrf": token,
+        },
+        headers=headers(), follow_redirects=False,
+    )
+    assert r.status_code == 303 and r.headers["location"] == "/seller/store/settings?ok=settings"
+    notice_page = client.get(r.headers["location"])
+    assert notice_page.status_code == 200 and "اطلاعات فروشگاه ذخیره شد." in notice_page.text
+    with SessionLocal() as db:
+        store = db.get(Store, store_id)
+        assert store is not None
+        assert store.name == "New <b>Name</b>"
+        assert store.description == "توضیح <script>alert(1)</script>"
+        assert store.primary_category_id == new_cat_id
+        assert store.slug == "settings-store"
+        assert store.onboarding_completed_at == original_onboarded
+
+    public = client.get("/settings-store")
+    assert public.status_code == 200
+    assert "New &lt;b&gt;Name&lt;/b&gt;" in public.text
+    assert "New <b>Name</b>" not in public.text
+    assert "&lt;script&gt;alert(1)&lt;/script&gt;" in public.text
+    assert "<script>alert(1)</script>" not in public.text
+
+    contact_base = {
+        "phone": "", "email": "", "instagram": "", "telegram": "", "website": "", "csrf": token,
+    }
+    assert client.post(
+        "/seller/store/contact",
+        data={**contact_base, "phone": "09120000000", "csrf": "bad"},
+        headers=headers(),
+    ).status_code == 403
+    invalid_contacts = [
+        ({"phone": "abc"}, "شماره تماس"),
+        ({"phone": "12"}, "شماره تماس"),
+        ({"phone": "1234567890123456789012345678901"}, "شماره تماس"),
+        ({"email": "bad-email"}, "ایمیل"),
+        ({"instagram": "bad handle!"}, "اینستاگرام"),
+        ({"instagram": "@"}, "اینستاگرام"),
+        ({"telegram": "bad-name"}, "تلگرام"),
+        ({"website": "javascript:alert(1)"}, "وب‌سایت"),
+        ({"website": "https://user:pass@example.com"}, "وب‌سایت"),
+        ({"website": "https://example.com/\\evil"}, "وب‌سایت"),
+        ({"website": 'https://example.com/"><script>alert(1)</script>'}, "وب‌سایت"),
+        ({"website": "x" * 256}, "وب‌سایت"),
+    ]
+    for patch, expected_error in invalid_contacts:
+        r = client.post(
+            "/seller/store/contact", data={**contact_base, **patch}, headers=headers(),
+        )
+        assert r.status_code == 200 and expected_error in r.text, patch
+        assert "<script>alert(1)</script>" not in r.text
+    with SessionLocal() as db:
+        store = db.get(Store, store_id)
+        assert store is not None
+        assert all(getattr(store, field) is None for field in (
+            "contact_phone", "contact_email", "contact_instagram", "contact_telegram",
+            "contact_website",
+        ))
+
+    r = client.post(
+        "/seller/store/contact",
+        data={
+            "phone": "+98 912 345 6789", "email": "Store@Example.COM",
+            "instagram": "@My_Shop.1", "telegram": "@my_shop",
+            "website": "example.com/path?x=1", "csrf": token,
+        },
+        headers=headers(), follow_redirects=False,
+    )
+    assert r.status_code == 303 and r.headers["location"] == "/seller/store/settings?ok=contact"
+    notice_page = client.get(r.headers["location"])
+    assert notice_page.status_code == 200 and "اطلاعات تماس فروشگاه ذخیره شد." in notice_page.text
+    with SessionLocal() as db:
+        store = db.get(Store, store_id)
+        assert store is not None
+        assert store.contact_phone == "+98 912 345 6789"
+        assert store.contact_email == "store@example.com"
+        assert store.contact_instagram == "my_shop.1"
+        assert store.contact_telegram == "my_shop"
+        assert store.contact_website == "https://example.com/path?x=1"
+
+    prefilled = client.get("/seller/store/settings").text
+    for value in (
+        "store@example.com", "my_shop.1", "my_shop", "https://example.com/path?x=1",
+        "New &lt;b&gt;Name&lt;/b&gt;",
+    ):
+        assert value in prefilled
+
+    public = client.get("/settings-store").text
+    assert "store-contact-panel" in public and "راه‌های تماس" in public
+    assert 'href="tel:+989123456789"' in public
+    assert 'href="mailto:store@example.com"' in public
+    assert 'href="https://instagram.com/my_shop.1"' in public
+    assert 'href="https://t.me/my_shop"' in public
+    assert 'href="https://example.com/path?x=1"' in public
+    assert public.count('rel="noopener noreferrer"') >= 3
+
+    assert create_product(client, title="Contact Product", sku="CONTACT-1").status_code == 303
+    with SessionLocal() as db:
+        product_id = db.scalar(select(Product.id).where(Product.title == "Contact Product"))
+        assert product_id is not None
+    product_page = client.get(f"/settings-store/p/{product_id}").text
+    assert "store-contact-chips" in product_page
+    assert "store@example.com" in product_page and "+98 912 345 6789" in product_page
+
+    r = client.post(
+        "/seller/store/contact",
+        data={"phone": "", "email": "", "instagram": "", "telegram": "", "website": "", "csrf": token},
+        headers=headers(), follow_redirects=False,
+    )
+    assert r.status_code == 303 and r.headers["location"] == "/seller/store/settings?ok=contact"
+    with SessionLocal() as db:
+        store = db.get(Store, store_id)
+        assert store is not None
+        assert all(getattr(store, field) is None for field in (
+            "contact_phone", "contact_email", "contact_instagram", "contact_telegram",
+            "contact_website",
+        ))
+    public = client.get("/settings-store").text
+    assert "store-contact-panel" not in public and "راه‌های تماس" not in public
+
+
+def test_seller_publishing_private_preview_and_media_access(client):
+    assert signup(client, handle="pubseller", store="Publish Store").status_code == 303
+    with SessionLocal() as db:
+        store = db.scalar(select(Store).where(Store.slug == "publish-store"))
+        assert store is not None
+        store_id = store.id
+        assert store.is_public is False
+        assert store.is_published is False
+        assert store.onboarding_completed_at is None
+
+    settings = client.get("/seller/store/settings")
+    assert settings.status_code == 200 and "تکمیل راه‌اندازی" in settings.text
+    token = csrf_from(settings.text)
+    r = client.post(
+        "/seller/store/publish", data={"action": "publish", "csrf": token}, headers=headers(),
+    )
+    assert r.status_code == 200 and "مرحله راه‌اندازی" in r.text
+    with SessionLocal() as db:
+        store = db.get(Store, store_id)
+        assert store is not None and store.is_published is False
+
+    assert onboard(client, slug="publish-store", name="Publish Store").status_code == 303
+    with SessionLocal() as db:
+        store = db.get(Store, store_id)
+        assert store is not None
+        assert store.is_public is True and store.is_published is True
+        assert store.onboarding_completed_at is not None
+
+    assert create_product(client, title="Preview Product", sku="PUB-1").status_code == 303
+    with SessionLocal() as db:
+        product = db.scalar(select(Product).where(Product.sku == "PUB-1"))
+        assert product is not None
+        product_id = product.id
+        product_key = db.scalar(select(ProductImage.storage_key).where(
+            ProductImage.product_id == product_id
+        ))
+        assert product_key is not None
+    dash_token = csrf_from(client.get("/seller/dashboard").text)
+    r = client.post(
+        "/seller/store/media",
+        data={"csrf": dash_token, "remove_logo": "false", "remove_cover": "false"},
+        files={"logo": ("logo.png", png_bytes(), "image/png")},
+        headers=headers(), follow_redirects=False,
+    )
+    assert r.status_code == 303
+    with SessionLocal() as db:
+        store = db.get(Store, store_id)
+        assert store is not None and store.logo_key is not None
+        logo_key = store.logo_key
+
+    assert client.get("/publish-store").status_code == 200
+    assert client.get(f"/publish-store/p/{product_id}").status_code == 200
+    assert "Preview Product" in client.get("/catalog").text
+    assert "Preview Product" in client.get("/").text
+    image_response = client.get(f"/media/{product_key}")
+    assert image_response.status_code == 200
+    assert image_response.headers["cache-control"] == "no-store"
+    assert client.get(f"/media/{logo_key}").status_code == 200
+    with client.__class__(client.app, base_url=ORIGIN) as anon:
+        public_image = anon.get(f"/media/{product_key}")
+        assert public_image.status_code == 200
+        assert public_image.headers["cache-control"] == "private, max-age=3600"
+        assert anon.get(f"/media/{logo_key}").status_code == 200
+
+    settings = client.get("/seller/store/settings")
+    assert settings.status_code == 200
+    assert "منتشرشده" in settings.text and "خارج کردن از انتشار عمومی" in settings.text
+    token = csrf_from(settings.text)
+    assert client.post(
+        "/seller/store/publish", data={"action": "pause", "csrf": token}, headers=headers(),
+    ).status_code == 400
+    assert client.post(
+        "/seller/store/publish", data={"action": "unpublish", "csrf": "bad"}, headers=headers(),
+    ).status_code == 403
+    assert client.post(
+        "/seller/store/publish", data={"action": "unpublish", "csrf": token},
+        headers=headers("http://evil.example"),
+    ).status_code == 403
+    r = client.post(
+        "/seller/store/publish", data={"action": "unpublish", "csrf": token},
+        headers=headers(), follow_redirects=False,
+    )
+    assert r.status_code == 303 and r.headers["location"] == "/seller/store/settings?ok=unpublished"
+    notice = client.get(r.headers["location"])
+    assert notice.status_code == 200 and "فروشگاه از نمایش عمومی خارج شد" in notice.text
+    with SessionLocal() as db:
+        store = db.get(Store, store_id)
+        assert store is not None and store.is_published is False and store.is_public is True
+
+    with TestClient(client.app, base_url=ORIGIN) as anon:
+        assert anon.get("/publish-store").status_code == 404
+        assert anon.get(f"/publish-store/p/{product_id}").status_code == 404
+        assert "Preview Product" not in anon.get("/catalog").text
+        assert "Preview Product" not in anon.get("/").text
+        assert anon.get(f"/media/{product_key}").status_code == 404
+        assert anon.get(f"/media/{logo_key}").status_code == 404
+        r = anon.get("/seller/store/preview", follow_redirects=False)
+        assert r.status_code == 303 and r.headers["location"] == "/login"
+        r = anon.get(f"/seller/store/preview/p/{product_id}", follow_redirects=False)
+        assert r.status_code == 303 and r.headers["location"] == "/login"
+    owner_media = client.get(f"/media/{product_key}")
+    assert owner_media.status_code == 200 and owner_media.headers["cache-control"] == "no-store"
+    assert client.get(f"/media/{logo_key}").status_code == 200
+
+    with client.__class__(client.app, base_url=ORIGIN) as other:
+        assert signup(other, handle="pubother", store="Other Pub").status_code == 303
+        assert onboard(other, slug="other-pub", name="Other Pub").status_code == 303
+        other_preview = other.get("/seller/store/preview")
+        assert other_preview.status_code == 200 and "Other Pub" in other_preview.text
+        assert "Preview Product" not in other_preview.text
+        assert other.get(f"/seller/store/preview/p/{product_id}").status_code == 404
+        assert other.get(f"/media/{product_key}").status_code == 404
+        assert other.get(f"/media/{logo_key}").status_code == 404
+
+    preview = client.get("/seller/store/preview")
+    assert preview.status_code == 200
+    assert "پیش‌نمایش خصوصی" in preview.text and "Publish Store" in preview.text
+    assert "Preview Product" in preview.text
+    assert f"/seller/store/preview/p/{product_id}" in preview.text
+    preview_product = client.get(f"/seller/store/preview/p/{product_id}")
+    assert preview_product.status_code == 200
+    assert "پیش‌نمایش خصوصی محصول" in preview_product.text
+    assert "Preview Product" in preview_product.text
+    assert f"/seller/products/{product_id}/edit" in preview_product.text
+    assert f'action="/publish-store/p/{product_id}/inquire"' not in preview_product.text
+    assert 'name="message"' not in preview_product.text
+
+    make_admin("pubadmin@example.com")
+    admin = login_as(client.app, "pubadmin@example.com", "AdminPassword123!")
+    try:
+        assert admin.get("/seller/store/preview").status_code == 404
+        assert admin.get(f"/seller/store/preview/p/{product_id}").status_code == 404
+        assert admin.get("/seller/store/settings").status_code == 404
+        assert admin.get("/seller/account").status_code == 404
+        hidden_filter = admin.get("/admin/stores?visibility=hidden")
+        assert hidden_filter.status_code == 200
+        assert "Publish Store" in hidden_filter.text and "Other Pub" not in hidden_filter.text
+        detail = admin.get(f"/admin/stores/{store_id}")
+        assert detail.status_code == 200 and "انتشار توسط فروشنده متوقف شده" in detail.text
+        assert "پنهان کردن از کاتالوگ" in detail.text and "نمایش در کاتالوگ" not in detail.text
+
+        admin_token = csrf_from(admin.get(f"/admin/stores/{store_id}").text)
+        r = admin.post(
+            f"/admin/stores/{store_id}/visibility",
+            data={"action": "hide", "csrf": admin_token},
+            headers=headers(), follow_redirects=False,
+        )
+        assert r.status_code == 303
+        hidden_detail = admin.get(f"/admin/stores/{store_id}")
+        assert hidden_detail.status_code == 200 and "نمایش در کاتالوگ" in hidden_detail.text
+        assert "پنهان کردن از کاتالوگ" not in hidden_detail.text
+        settings = client.get("/seller/store/settings")
+        assert settings.status_code == 200 and "توسط مدیریت محدود شده" in settings.text
+        seller_token = csrf_from(settings.text)
+        r = client.post(
+            "/seller/store/publish", data={"action": "publish", "csrf": seller_token},
+            headers=headers(), follow_redirects=False,
+        )
+        assert r.status_code == 303
+        assert r.headers["location"] == "/seller/store/settings?ok=published_limited"
+        limited = client.get(r.headers["location"])
+        assert limited.status_code == 200
+        assert "نمایش عمومی فروشگاه توسط مدیریت محدود شده است" in limited.text
+        assert "محدودشده توسط مدیریت" in limited.text
+        assert "خارج کردن از انتشار عمومی" in limited.text
+        assert "محدودشده توسط مدیریت" in client.get("/seller/dashboard").text
+        with SessionLocal() as db:
+            store = db.get(Store, store_id)
+            assert store is not None and store.is_published is True and store.is_public is False
+        assert client.get("/publish-store").status_code == 404
+        assert client.get(f"/media/{product_key}").status_code == 200
+        assert client.get(f"/media/{product_key}").headers["cache-control"] == "no-store"
+
+        r = admin.post(
+            f"/admin/stores/{store_id}/visibility",
+            data={"action": "show", "csrf": admin_token},
+            headers=headers(), follow_redirects=False,
+        )
+        assert r.status_code == 303
+        shown_detail = admin.get(f"/admin/stores/{store_id}")
+        assert shown_detail.status_code == 200 and "پنهان کردن از کاتالوگ" in shown_detail.text
+        assert client.get("/publish-store").status_code == 200
+        assert "Preview Product" in client.get("/catalog").text
+    finally:
+        admin.__exit__(None, None, None)
+
+    settings = client.get("/seller/store/settings")
+    token = csrf_from(settings.text)
+    r = client.post(
+        "/seller/store/publish", data={"action": "unpublish", "csrf": token},
+        headers=headers(), follow_redirects=False,
+    )
+    assert r.status_code == 303
+    assert client.get("/publish-store").status_code == 404
+    r = client.post(
+        "/seller/store/publish", data={"action": "publish", "csrf": token},
+        headers=headers(), follow_redirects=False,
+    )
+    assert r.status_code == 303 and r.headers["location"] == "/seller/store/settings?ok=published"
+    assert client.get("/publish-store").status_code == 200
+    assert client.get(f"/publish-store/p/{product_id}").status_code == 200
+    assert client.get(f"/media/{product_key}").status_code == 200
+    assert client.get(f"/media/{logo_key}").status_code == 200
+
+
+def test_seller_account_profile_and_password_management(client):
+    assert signup(client, handle="accountseller", store="Account Store").status_code == 303
+    assert onboard(client, slug="account-store", name="Account Store").status_code == 303
+    with SessionLocal() as db:
+        user = db.scalar(select(User).where(User.instagram_handle == "accountseller"))
+        assert user is not None
+        user_id = user.id
+        assert user.email is None
+
+    page = client.get("/seller/account")
+    assert page.status_code == 200
+    for text in ("حساب کاربری", "@accountseller", "ذخیره اطلاعات حساب", "تغییر رمز عبور"):
+        assert text in page.text
+    token = csrf_from(page.text)
+    payload = {
+        "full_name": "Updated Name", "instagram_handle": "@Updated.Seller",
+        "email": "Updated@Example.com", "csrf": token,
+    }
+    assert client.post(
+        "/seller/account/profile", data={**payload, "csrf": "bad"}, headers=headers(),
+    ).status_code == 403
+    assert client.post(
+        "/seller/account/profile", data=payload, headers=headers("http://evil.example"),
+    ).status_code == 403
+    for patch, expected_error in (
+        ({"full_name": "A"}, "نام یا شناسه"),
+        ({"full_name": "x" * 121}, "نام یا شناسه"),
+        ({"instagram_handle": "bad handle"}, "نام یا شناسه"),
+        ({"instagram_handle": "x!"}, "نام یا شناسه"),
+        ({"email": "not-an-email"}, "ایمیل واردشده معتبر نیست"),
+        ({"email": "x" * 250 + "@example.com"}, "ایمیل واردشده معتبر نیست"),
+    ):
+        r = client.post(
+            "/seller/account/profile", data={**payload, **patch}, headers=headers(),
+        )
+        assert r.status_code == 200 and expected_error in r.text, patch
+    with SessionLocal() as db:
+        unchanged = db.get(User, user_id)
+        assert unchanged is not None
+        assert unchanged.full_name == "Test Seller"
+        assert unchanged.instagram_handle == "accountseller"
+        assert unchanged.email is None
+
+    with client.__class__(client.app, base_url=ORIGIN) as second:
+        assert signup(second, handle="seller2", store="Second Store").status_code == 303
+    with SessionLocal() as db:
+        other = db.scalar(select(User).where(User.instagram_handle == "seller2"))
+        assert other is not None
+        other.email = "taken@example.com"
+        db.commit()
+    for patch in ({"instagram_handle": "SELLER2"}, {"email": "TAKEN@EXAMPLE.COM"}):
+        r = client.post(
+            "/seller/account/profile", data={**payload, **patch}, headers=headers(),
+        )
+        assert r.status_code == 200 and "قبلاً ثبت شده است" in r.text, patch
+
+    r = client.post(
+        "/seller/account/profile", data=payload, headers=headers(), follow_redirects=False,
+    )
+    assert r.status_code == 303 and r.headers["location"] == "/seller/account?ok=profile"
+    notice = client.get(r.headers["location"])
+    assert notice.status_code == 200 and "اطلاعات حساب کاربری به‌روزرسانی شد." in notice.text
+    with SessionLocal() as db:
+        user = db.get(User, user_id)
+        assert user is not None
+        assert user.full_name == "Updated Name"
+        assert user.instagram_handle == "updated.seller"
+        assert user.email == "updated@example.com"
+    assert "Updated Name" in client.get("/seller/dashboard").text
+    assert client.get("/seller/account").status_code == 200
+
+    with client.__class__(client.app, base_url=ORIGIN) as login_client:
+        login_token = csrf_from(login_client.get("/login").text)
+        r = login_client.post(
+            "/login",
+            data={
+                "identifier": "accountseller", "password": "Password123!",
+                "csrf": login_token, "website": "",
+            },
+            headers=headers(),
+        )
+        assert r.status_code == 200 and "شناسه یا رمز عبور اشتباه است." in r.text
+    second_session = login_as(client.app, "UPDATED.SELLER", "Password123!")
+    email_session = login_as(client.app, "Updated@Example.com", "Password123!")
+    try:
+        assert second_session.get("/seller/dashboard").status_code == 200
+        assert email_session.get("/seller/dashboard").status_code == 200
+
+        page = client.get("/seller/account")
+        token = csrf_from(page.text)
+
+        def change_password(current, new, confirm, csrf=token, follow=True):
+            return client.post(
+                "/seller/account/password",
+                data={
+                    "current_password": current, "new_password": new,
+                    "confirm_password": confirm, "csrf": csrf,
+                },
+                headers=headers(), follow_redirects=follow,
+            )
+
+        r = change_password("wrong-password", "NewPassword123!", "NewPassword123!")
+        assert r.status_code == 200 and "رمز عبور فعلی اشتباه است." in r.text
+        r = change_password("Password123!", "short", "short")
+        assert r.status_code == 200 and "حداقل ۸ کاراکتر" in r.text
+        r = change_password("Password123!", "NewPassword123!", "Different123!")
+        assert r.status_code == 200 and "مطابقت ندارد" in r.text
+        r = change_password("Password123!", "Password123!", "Password123!")
+        assert r.status_code == 200 and "متفاوت باشد" in r.text
+        r = change_password("x" * 300, "NewPassword123!", "NewPassword123!")
+        assert r.status_code == 200 and "رمز عبور فعلی اشتباه است." in r.text
+        r = change_password("Password123!", "x" * 300, "x" * 300)
+        assert r.status_code == 200 and "رمز عبور جدید" in r.text
+        assert change_password(
+            "Password123!", "NewPassword123!", "NewPassword123!", csrf="bad"
+        ).status_code == 403
+        assert change_password(
+            "Password123!", "NewPassword123!", "x" * 300
+        ).status_code == 200
+        with SessionLocal() as db:
+            stored = db.get(User, user_id)
+            assert stored is not None and verify_password(stored.password_hash, "Password123!")
+
+        r = change_password(
+            "Password123!", "NewPassword123!", "NewPassword123!", follow=False
+        )
+        assert r.status_code == 303 and r.headers["location"] == "/seller/account?ok=password"
+        notice = client.get(r.headers["location"])
+        assert notice.status_code == 200
+        assert "رمز عبور تغییر کرد و سایر نشست‌های فعال بسته شدند." in notice.text
+        assert client.get("/seller/account").status_code == 200
+        for stale_session in (second_session, email_session):
+            r = stale_session.get("/seller/dashboard", follow_redirects=False)
+            assert r.status_code == 303 and r.headers["location"] == "/login"
+        with SessionLocal() as db:
+            updated = db.get(User, user_id)
+            assert updated is not None
+            assert verify_password(updated.password_hash, "NewPassword123!")
+            assert not verify_password(updated.password_hash, "Password123!")
+            log = db.scalar(select(AuditLog).where(AuditLog.action == "seller.password_changed"))
+            assert log is not None and log.actor_user_id == user_id and log.entity_id == str(user_id)
+            active_sessions = db.scalar(select(func.count(AuthSession.id)).where(
+                AuthSession.user_id == user_id, AuthSession.revoked_at.is_(None),
+            ))
+            assert active_sessions == 1
+
+        with client.__class__(client.app, base_url=ORIGIN) as login_client:
+            login_token = csrf_from(login_client.get("/login").text)
+            r = login_client.post(
+                "/login",
+                data={
+                    "identifier": "updated.seller", "password": "Password123!",
+                    "csrf": login_token, "website": "",
+                },
+                headers=headers(),
+            )
+            assert r.status_code == 200 and "شناسه یا رمز عبور اشتباه است." in r.text
+        fresh = login_as(client.app, "updated.seller", "NewPassword123!")
+        try:
+            assert fresh.get("/seller/dashboard").status_code == 200
+        finally:
+            fresh.__exit__(None, None, None)
+    finally:
+        second_session.__exit__(None, None, None)
+        email_session.__exit__(None, None, None)
+
+
+def test_product_editing_fields_sku_images_and_tenant_isolation(client):
+    assert signup(client, handle="editseller", store="Edit Store").status_code == 303
+    assert onboard(client, slug="edit-store", name="Edit Store").status_code == 303
+    with SessionLocal() as db:
+        cat_ids = db.scalars(select(Category.id).order_by(Category.id)).all()
+        assert len(cat_ids) >= 2
+        first_cat_id, second_cat_id = cat_ids[0], cat_ids[1]
+        first_cat_slug = db.scalar(select(Category.slug).where(Category.id == first_cat_id))
+        second_cat_slug = db.scalar(select(Category.slug).where(Category.id == second_cat_id))
+        assert first_cat_slug and second_cat_slug
+
+    new_page = client.get("/seller/products/new")
+    create_token = csrf_from(new_page.text)
+    r = client.post(
+        "/seller/products/new",
+        data={
+            "title": "Original <Title>", "description": "Original desc",
+            "price_toman": "120000", "category_id": str(first_cat_id),
+            "sku": "SKU-EDIT", "is_available": "true", "csrf": create_token,
+        },
+        files=[
+            ("images", ("one.png", png_bytes(), "image/png")),
+            ("images", ("two.png", png_bytes(), "image/png")),
+        ],
+        headers=headers(), follow_redirects=False,
+    )
+    assert r.status_code == 303 and r.headers["location"] == "/seller/products"
+    with SessionLocal() as db:
+        product = db.scalar(select(Product).where(Product.sku == "SKU-EDIT"))
+        assert product is not None
+        product_id = product.id
+        original_created = product.created_at
+        original_images = list(product.images)
+        assert len(original_images) == 2
+        original_image_ids = [img.id for img in original_images]
+        original_keys = [img.storage_key for img in original_images]
+        assert [img.sort_order for img in original_images] == [0, 1]
+    assert create_product(client, title="Second Product", sku="SKU-OTHER").status_code == 303
+    with SessionLocal() as db:
+        second_id = db.scalar(select(Product.id).where(Product.sku == "SKU-OTHER"))
+        assert second_id is not None
+        second_image_id = db.scalar(select(ProductImage.id).where(ProductImage.product_id == second_id))
+        assert second_image_id is not None
+
+    products_page = client.get("/seller/products")
+    assert products_page.status_code == 200
+    assert f"/seller/products/{product_id}/edit" in products_page.text
+    assert f"/seller/products/{second_id}/edit" in products_page.text
+    assert "ویرایش" in products_page.text
+
+    edit_page = client.get(f"/seller/products/{product_id}/edit")
+    assert edit_page.status_code == 200
+    for snippet in (
+        "ویرایش محصول", "Original &lt;Title&gt;", "Original desc", 'value="120000"',
+        'value="SKU-EDIT"', f'action="/seller/products/{product_id}/edit"',
+        f'value="{original_image_ids[0]}"', f'value="{original_image_ids[1]}"',
+        f'<option value="{first_cat_id}" selected>',
+    ):
+        assert snippet in edit_page.text, snippet
+    token = csrf_from(edit_page.text)
+    assert client.get("/seller/products/999999/edit").status_code == 404
+
+    with client.__class__(client.app, base_url=ORIGIN) as other:
+        assert signup(other, handle="editseller2", store="Other Edit").status_code == 303
+        assert onboard(other, slug="other-edit", name="Other Edit").status_code == 303
+        other_token = csrf_from(other.get("/seller/products").text)
+        assert other.get(f"/seller/products/{product_id}/edit").status_code == 404
+        r = other.post(
+            f"/seller/products/{product_id}/edit",
+            data={
+                "title": "Hijacked", "description": "Hijacked", "price_toman": "1",
+                "category_id": str(first_cat_id), "sku": "HIJACK", "csrf": other_token,
+            },
+            headers=headers(),
+        )
+        assert r.status_code == 404
+    with SessionLocal() as db:
+        unchanged = db.get(Product, product_id)
+        assert unchanged is not None and unchanged.title == "Original <Title>"
+
+    base_edit = {
+        "title": "Updated Title", "description": "Updated desc", "price_toman": "250000",
+        "category_id": str(second_cat_id), "sku": "sku-edit", "csrf": token,
+    }
+    assert client.post(
+        f"/seller/products/{product_id}/edit",
+        data={**base_edit, "csrf": "bad"}, headers=headers(),
+    ).status_code == 403
+    assert client.post(
+        f"/seller/products/{product_id}/edit",
+        data=base_edit, headers=headers("http://evil.example"),
+    ).status_code == 403
+    invalid_edits = [
+        ({"title": "   "}, "اطلاعات محصول یا تعداد تصاویر معتبر نیست."),
+        ({"title": "x" * 161}, "اطلاعات محصول یا تعداد تصاویر معتبر نیست."),
+        ({"description": "x" * 5001}, "اطلاعات محصول یا تعداد تصاویر معتبر نیست."),
+        ({"price_toman": "0"}, "اطلاعات محصول یا تعداد تصاویر معتبر نیست."),
+        ({"price_toman": str(10**30)}, "اطلاعات محصول یا تعداد تصاویر معتبر نیست."),
+        ({"category_id": "999999"}, "اطلاعات محصول یا تعداد تصاویر معتبر نیست."),
+        ({"sku": "x" * 65}, "کد محصول بیش از حد طولانی است."),
+        ({"sku": "sku-other"}, "این کد محصول قبلاً در فروشگاه استفاده شده است."),
+        ({"sku": "SKU-OTHER"}, "این کد محصول قبلاً در فروشگاه استفاده شده است."),
+    ]
+    for patch, expected_error in invalid_edits:
+        r = client.post(
+            f"/seller/products/{product_id}/edit",
+            data={**base_edit, **patch}, headers=headers(),
+        )
+        assert r.status_code == 200 and expected_error in r.text, patch
+
+    r = client.post(
+        f"/seller/products/{product_id}/edit",
+        data={**base_edit, "remove_image_ids": [str(second_image_id)]},
+        headers=headers(),
+    )
+    assert r.status_code == 200 and "تصویر انتخاب‌شده برای حذف معتبر نیست." in r.text
+    r = client.post(
+        f"/seller/products/{product_id}/edit",
+        data={**base_edit, "remove_image_ids": [str(image_id) for image_id in original_image_ids]},
+        headers=headers(),
+    )
+    assert r.status_code == 200 and "اطلاعات محصول یا تعداد تصاویر معتبر نیست." in r.text
+    with SessionLocal() as db:
+        unchanged = db.scalar(
+            select(Product).options(joinedload(Product.images)).where(Product.id == product_id)
+        )
+        assert unchanged is not None
+        assert unchanged.title == "Original <Title>"
+        assert [img.id for img in unchanged.images] == original_image_ids
+        assert [img.storage_key for img in unchanged.images] == original_keys
+        assert all((MEDIA / key).is_file() for key in original_keys)
+
+    r = client.post(
+        f"/seller/products/{product_id}/edit",
+        data=base_edit, headers=headers(), follow_redirects=False,
+    )
+    assert r.status_code == 303 and r.headers["location"] == "/seller/products?ok=product_updated"
+    notice = client.get(r.headers["location"])
+    assert notice.status_code == 200 and "محصول به‌روزرسانی شد." in notice.text
+    with SessionLocal() as db:
+        updated = db.scalar(
+            select(Product).options(joinedload(Product.images)).where(Product.id == product_id)
+        )
+        assert updated is not None
+        assert updated.title == "Updated Title" and updated.description == "Updated desc"
+        assert updated.price_toman == 250000 and updated.category_id == second_cat_id
+        assert updated.sku == "sku-edit" and updated.is_available is False
+        assert updated.created_at == original_created
+        assert [img.id for img in updated.images] == original_image_ids
+        assert [img.storage_key for img in updated.images] == original_keys
+        assert all((MEDIA / key).is_file() for key in original_keys)
+
+    public_product = client.get(f"/edit-store/p/{product_id}")
+    assert public_product.status_code == 200
+    assert "Updated Title" in public_product.text and "250,000" in public_product.text
+    assert "ناموجود" in public_product.text and "Original desc" not in public_product.text
+    assert "Updated Title" in client.get(f"/catalog?category={second_cat_slug}").text
+    assert "Updated Title" not in client.get(f"/catalog?category={first_cat_slug}").text
+    refreshed_edit = client.get(f"/seller/products/{product_id}/edit")
+    assert refreshed_edit.status_code == 200
+    for snippet in ("Updated Title", "Updated desc", 'value="250000"', 'value="sku-edit"'):
+        assert snippet in refreshed_edit.text
+
+    r = client.post(
+        f"/seller/products/{product_id}/edit",
+        data=base_edit,
+        files=[("images", ("three.png", png_bytes((80, 80)), "image/png"))],
+        headers=headers(), follow_redirects=False,
+    )
+    assert r.status_code == 303
+    with SessionLocal() as db:
+        updated = db.scalar(
+            select(Product).options(joinedload(Product.images)).where(Product.id == product_id)
+        )
+        assert updated is not None and len(updated.images) == 3
+        assert [img.id for img in updated.images[:2]] == original_image_ids
+        added_id = updated.images[2].id
+        added_key = updated.images[2].storage_key
+        assert added_key not in original_keys and (MEDIA / added_key).is_file()
+        assert [img.sort_order for img in updated.images] == [0, 1, 2]
+        current_ids = [img.id for img in updated.images]
+        current_keys = [img.storage_key for img in updated.images]
+
+    files_before = {path.name for path in MEDIA.glob("*.webp")}
+    r = client.post(
+        f"/seller/products/{product_id}/edit",
+        data=base_edit,
+        files=[
+            ("images", (f"extra{i}.png", png_bytes(), "image/png")) for i in range(3)
+        ],
+        headers=headers(),
+    )
+    assert r.status_code == 200 and "اطلاعات محصول یا تعداد تصاویر معتبر نیست." in r.text
+    assert {path.name for path in MEDIA.glob("*.webp")} == files_before
+    with SessionLocal() as db:
+        product = db.scalar(
+            select(Product).options(joinedload(Product.images)).where(Product.id == product_id)
+        )
+        assert product is not None and [img.id for img in product.images] == current_ids
+
+    r = client.post(
+        f"/seller/products/{product_id}/edit",
+        data={**base_edit, "remove_image_ids": [str(original_image_ids[0])]},
+        files=[("images", ("replacement.png", png_bytes((90, 90)), "image/png"))],
+        headers=headers(), follow_redirects=False,
+    )
+    assert r.status_code == 303
+    with SessionLocal() as db:
+        product = db.scalar(
+            select(Product).options(joinedload(Product.images)).where(Product.id == product_id)
+        )
+        assert product is not None and len(product.images) == 3
+        product_ids = [img.id for img in product.images]
+        product_keys = [img.storage_key for img in product.images]
+        assert original_image_ids[0] not in product_ids
+        assert set(product_ids) == set(current_ids[1:]) | {product_ids[2]}
+        assert [img.sort_order for img in product.images] == [0, 1, 2]
+        replacement_key = product_keys[2]
+        assert replacement_key not in current_keys and (MEDIA / replacement_key).is_file()
+        assert (MEDIA / original_keys[1]).is_file() and (MEDIA / added_key).is_file()
+    assert not (MEDIA / original_keys[0]).exists()
+    assert client.get(f"/media/{original_keys[0]}").status_code == 404
+    assert client.get(f"/media/{replacement_key}").status_code == 200
+
+    files_before = {path.name for path in MEDIA.glob("*.webp")}
+    r = client.post(
+        f"/seller/products/{product_id}/edit",
+        data=base_edit,
+        files=[
+            ("images", ("good.png", png_bytes(), "image/png")),
+            ("images", ("bad.png", b"not an image", "image/png")),
+        ],
+        headers=headers(),
+    )
+    assert r.status_code == 200 and "فایل تصویر معتبر نیست" in r.text
+    assert {path.name for path in MEDIA.glob("*.webp")} == files_before
+    with SessionLocal() as db:
+        product = db.scalar(
+            select(Product).options(joinedload(Product.images)).where(Product.id == product_id)
+        )
+        assert product is not None
+        assert [img.storage_key for img in product.images] == product_keys
+
+    r = client.post(
+        f"/seller/products/{product_id}/edit",
+        data={**base_edit, "remove_image_ids": [str(product_ids[0])]},
+        headers=headers(), follow_redirects=False,
+    )
+    assert r.status_code == 303
+    with SessionLocal() as db:
+        product = db.scalar(
+            select(Product).options(joinedload(Product.images)).where(Product.id == product_id)
+        )
+        assert product is not None and len(product.images) == 2
+        assert [img.storage_key for img in product.images] == product_keys[1:]
+        assert [img.sort_order for img in product.images] == [0, 1]
+    assert not (MEDIA / product_keys[0]).exists()
+
+
+def test_new_seller_routes_role_and_auth_boundaries(client):
+    make_admin("newroutesadmin@example.com")
+    admin = login_as(client.app, "newroutesadmin@example.com", "AdminPassword123!")
+    try:
+        admin_token = csrf_from(admin.get("/admin").text)
+        for path in (
+            "/seller/store/settings", "/seller/account", "/seller/store/preview",
+            "/seller/products/1/edit",
+        ):
+            assert admin.get(path).status_code == 404
+        form_posts = (
+            (
+                "/seller/store/settings",
+                {
+                    "name": "Blocked", "description": "", "category_id": str(category_id()),
+                    "csrf": admin_token,
+                },
+            ),
+            ("/seller/store/contact", {"phone": "09120000000", "csrf": admin_token}),
+            ("/seller/store/publish", {"action": "publish", "csrf": admin_token}),
+            (
+                "/seller/account/profile",
+                {
+                    "full_name": "Blocked", "instagram_handle": "blocked",
+                    "email": "", "csrf": admin_token,
+                },
+            ),
+            (
+                "/seller/account/password",
+                {
+                    "current_password": "AdminPassword123!", "new_password": "NewAdminPassword123!",
+                    "confirm_password": "NewAdminPassword123!", "csrf": admin_token,
+                },
+            ),
+            (
+                "/seller/products/1/edit",
+                {
+                    "title": "Blocked", "description": "", "price_toman": "1000",
+                    "category_id": str(category_id()), "csrf": admin_token,
+                },
+            ),
+        )
+        for path, data in form_posts:
+            r = client.post(path, data=data, headers=headers(), follow_redirects=False)
+            assert r.status_code == 303 and r.headers["location"] == "/login"
+            assert admin.post(path, data=data, headers=headers()).status_code == 404, path
+        for path in (
+            "/seller/store/settings", "/seller/account", "/seller/store/preview",
+            "/seller/products/1/edit", "/seller/products/new", "/seller/products",
+        ):
+            r = client.get(path, follow_redirects=False)
+            assert r.status_code == 303 and r.headers["location"] == "/login", path
+    finally:
+        admin.__exit__(None, None, None)

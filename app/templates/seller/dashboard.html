@@ -13,7 +13,12 @@
       <a class="btn" href="/seller/products/new">{{ icon('plus') }}<span>افزودن محصول</span></a>
       <a class="btn ghost" href="/seller/products">{{ icon('package') }}<span>مدیریت محصولات</span></a>
       <a class="btn ghost" href="/seller/inquiries">{{ icon('inbox') }}<span>درخواست‌ها</span></a>
+      <a class="btn ghost" href="/seller/store/settings">{{ icon('store') }}<span>تنظیمات فروشگاه</span></a>
+      <a class="btn ghost" href="/seller/account">{{ icon('user') }}<span>حساب کاربری</span></a>
+      <a class="btn ghost" href="/seller/store/preview" target="_blank" rel="noopener">{{ icon('eye') }}<span>پیش‌نمایش خصوصی</span></a>
+      {% if public_visible %}
       <a class="btn ghost" href="/{{ store.slug }}" target="_blank" rel="noopener">{{ icon('external') }}<span>مشاهده ویترین</span></a>
+      {% endif %}
     </div>
   </div>
 
@@ -38,9 +43,15 @@
       <div class="panel">
         <div class="panel-head">
           <h2>{{ icon('link') }} لینک فروشگاه</h2>
-          <a class="link-arrow" href="/{{ store.slug }}" target="_blank" rel="noopener"><span>مشاهده ویترین</span>{{ icon('arrow-left') }}</a>
+          {% if public_visible %}
+          <span class="badge badge-public">منتشرشده</span>
+          {% elif store.is_published %}
+          <span class="badge badge-warning">محدودشده توسط مدیریت</span>
+          {% else %}
+          <span class="badge badge-hidden">منتشرنشده</span>
+          {% endif %}
         </div>
-        <p class="panel-note">این لینک را در بیوی اینستاگرامت قرار بده.</p>
+        <p class="panel-note">{% if public_visible %}این لینک را در بیوی اینستاگرامت قرار بده.{% elif store.is_published %}فروشگاه توسط شما منتشر شده، اما نمایش عمومی آن توسط مدیریت محدود شده است.{% else %}فروشگاه هنوز در ویترین عمومی منتشر نشده است؛ از تنظیمات فروشگاه آن را منتشر کن.{% endif %}</p>
         <div class="store-url"><code>{{ public_base_url }}/{{ store.slug }}</code></div>
       </div>
 

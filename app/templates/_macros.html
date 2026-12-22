@@ -1,7 +1,7 @@
 {% from '_icons.html' import icon %}
-{% macro product_card(p, show_category=false, show_store=false, store_slug='') -%}
+{% macro product_card(p, show_category=false, show_store=false, store_slug='', preview=false) -%}
 {% if store_slug %}{% set slug = store_slug %}{% else %}{% set slug = p.store.slug %}{% endif %}
-<a class="product-card" href="/{{ slug }}/p/{{ p.id }}">
+<a class="product-card" href="{% if preview %}/seller/store/preview/p/{{ p.id }}{% else %}/{{ slug }}/p/{{ p.id }}{% endif %}">
   <div class="product-media">
     {% if p.images %}
       <img src="/media/{{ p.images[0].storage_key }}" alt="{{ p.title }}" loading="lazy">
@@ -21,4 +21,25 @@
     <div class="pc-price"><strong>{{ '{:,}'.format(p.price_toman) }} تومان</strong></div>
   </div>
 </a>
+{%- endmacro %}
+{% macro contact_links(store) -%}
+{% if store.contact_phone or store.contact_email or store.contact_instagram or store.contact_telegram or store.contact_website %}
+<ul class="contact-chips store-contact-chips">
+  {% if store.contact_phone %}
+  <li><a class="contact-chip" href="tel:{{ store.contact_phone|replace(' ', '')|replace('-', '')|replace('(', '')|replace(')', '') }}">{{ icon('phone') }}<bdi dir="ltr">{{ store.contact_phone }}</bdi></a></li>
+  {% endif %}
+  {% if store.contact_email %}
+  <li><a class="contact-chip" href="mailto:{{ store.contact_email }}">{{ icon('mail') }}<bdi dir="ltr">{{ store.contact_email }}</bdi></a></li>
+  {% endif %}
+  {% if store.contact_instagram %}
+  <li><a class="contact-chip" href="https://instagram.com/{{ store.contact_instagram }}" target="_blank" rel="noopener noreferrer">{{ icon('instagram') }}<bdi dir="ltr">@{{ store.contact_instagram }}</bdi></a></li>
+  {% endif %}
+  {% if store.contact_telegram %}
+  <li><a class="contact-chip" href="https://t.me/{{ store.contact_telegram }}" target="_blank" rel="noopener noreferrer">{{ icon('send') }}<bdi dir="ltr">@{{ store.contact_telegram }}</bdi></a></li>
+  {% endif %}
+  {% if store.contact_website %}
+  <li><a class="contact-chip" href="{{ store.contact_website }}" target="_blank" rel="noopener noreferrer">{{ icon('globe') }}<bdi dir="ltr">{{ store.contact_website }}</bdi></a></li>
+  {% endif %}
+</ul>
+{% endif %}
 {%- endmacro %}

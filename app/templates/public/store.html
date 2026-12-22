@@ -1,9 +1,24 @@
 {% extends 'base.html' %}
 {% from '_icons.html' import icon %}
-{% from '_macros.html' import product_card %}
+{% from '_macros.html' import product_card, contact_links %}
+{% set is_preview = preview|default(false) %}
 {% block title %}{{ store.name }} | شلف{% endblock %}
 {% block content %}
 <section class="store-hero">
+  {% if is_preview %}
+  <div class="preview-banner" role="status">
+    <div class="preview-banner-copy">
+      {{ icon('eye') }}
+      <div>
+        <b>پیش‌نمایش خصوصی</b>
+        <span>این صفحه پیش‌نمایش خصوصی است و تنها برای شما نمایش داده می‌شود.</span>
+      </div>
+    </div>
+    <div class="preview-banner-actions">
+      <a class="btn small" href="/seller/store/settings">{{ icon('store') }}<span>تنظیمات فروشگاه</span></a>
+    </div>
+  </div>
+  {% endif %}
   <div class="store-cover-wrap">
     {% if store.cover_key %}
       <img src="/media/{{ store.cover_key }}" alt="" class="store-cover">
@@ -30,6 +45,18 @@
     </div>
   </div>
 </section>
+{% if store.contact_phone or store.contact_email or store.contact_instagram or store.contact_telegram or store.contact_website %}
+<section class="store-contact-panel" aria-label="اطلاعات تماس فروشگاه">
+  <div class="store-contact-head">
+    <div>
+      <span class="eyebrow">{{ icon('phone') }} ارتباط مستقیم</span>
+      <h2>راه‌های تماس</h2>
+    </div>
+    <span class="muted small-note">اطلاعات تماس توسط فروشنده ثبت شده است.</span>
+  </div>
+  {{ contact_links(store) }}
+</section>
+{% endif %}
 <section class="section">
   <div class="section-head">
     <div>
@@ -39,7 +66,7 @@
   </div>
   <div class="grid">
     {% for p in products %}
-      {{ product_card(p, store_slug=store.slug) }}
+      {{ product_card(p, store_slug=store.slug, preview=is_preview) }}
     {% else %}
       <div class="empty-state">
         {{ icon('package') }}
