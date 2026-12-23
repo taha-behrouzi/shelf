@@ -18,6 +18,7 @@
       </div>
     </div>
     <div class="preview-banner-actions">
+      <span class="badge {{ product_status_classes.get(product.status, 'badge-hidden') }}">{{ icon('eye') }}<span>{{ product_status_labels.get(product.status, product.status) }}</span></span>
       <a class="btn ghost small" href="/seller/store/preview">{{ icon('store') }}<span>بازگشت به ویترین</span></a>
       <a class="btn small" href="/seller/products/{{ product.id }}/edit">{{ icon('edit') }}<span>ویرایش محصول</span></a>
     </div>

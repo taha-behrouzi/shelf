@@ -1,5 +1,5 @@
 {% from '_icons.html' import icon %}
-{% macro product_card(p, show_category=false, show_store=false, store_slug='', preview=false) -%}
+{% macro product_card(p, show_category=false, show_store=false, store_slug='', preview=false, status_label='', status_class='') -%}
 {% if store_slug %}{% set slug = store_slug %}{% else %}{% set slug = p.store.slug %}{% endif %}
 <a class="product-card" href="{% if preview %}/seller/store/preview/p/{{ p.id }}{% else %}/{{ slug }}/p/{{ p.id }}{% endif %}">
   <div class="product-media">
@@ -11,7 +11,9 @@
     <span class="card-arrow">{{ icon('arrow-left') }}</span>
   </div>
   <div class="pc-body">
-    {% if show_category or show_store %}
+    {% if preview and status_label %}
+    <div class="pc-meta preview-card-meta"><span class="badge {{ status_class }}">{{ status_label }}</span></div>
+    {% elif show_category or show_store %}
     <div class="pc-meta">
       {% if show_category %}<span>{{ p.category.name_fa }}</span>{% endif %}
       {% if show_store %}<span class="pc-store">{{ p.store.name }}</span>{% endif %}

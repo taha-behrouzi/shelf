@@ -58,6 +58,9 @@ class Product(Base):
     __tablename__ = "products"
     __table_args__ = (
         CheckConstraint("price_toman > 0", name="ck_products_price_positive"),
+        CheckConstraint(
+            "status IN ('draft','published','unpublished','archived')", name="ck_products_status"
+        ),
         Index("uq_products_store_sku", "store_id", "sku", unique=True, postgresql_where=text("sku IS NOT NULL")),
     )
     id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
@@ -69,6 +72,7 @@ class Product(Base):
     sku: Mapped[str | None] = mapped_column(String(64), nullable=True)
     is_available: Mapped[bool] = mapped_column(Boolean, default=True)
     is_active: Mapped[bool] = mapped_column(Boolean, default=True)
+    status: Mapped[str] = mapped_column(String(16), default="draft", server_default="draft")
     last_login_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now, onupdate=now)

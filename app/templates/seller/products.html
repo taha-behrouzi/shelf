@@ -1,17 +1,28 @@
 {% extends 'base.html' %}
 {% from '_icons.html' import icon %}
+{% block title %}محصولات من | شلف{% endblock %}
 {% block content %}
 <section class="section">
   <div class="section-head">
     <div>
       <span class="eyebrow">{{ icon('package') }} مدیریت محصولات</span>
-      <h1>محصولات من</h1>
+      <h1>{{ 'آرشیو محصولات' if archived_view else 'محصولات من' }}</h1>
     </div>
     <div class="section-head-actions">
       <a class="btn ghost small" href="/seller/dashboard">{{ icon('arrow-right') }}<span>پنل</span></a>
       <a class="btn" href="/seller/products/new">{{ icon('plus') }}<span>محصول جدید</span></a>
     </div>
   </div>
+
+  <nav class="filter-tabs product-tabs" aria-label="بخش محصولات">
+    <a href="/seller/products" class="{% if not archived_view %}active{% endif %}">محصولات فعال ({{ active_count }})</a>
+    <a href="/seller/products?view=archived" class="{% if archived_view %}active{% endif %}">آرشیو ({{ archived_count }})</a>
+  </nav>
+
+  {% if archived_view %}
+  <p class="panel-note product-view-note">محصولات آرشیوشده در ویترین عمومی نمایش داده نمی‌شوند و در سقف محصولات فعال حساب نمی‌شوند. می‌توانی هر محصول را به‌عنوان پیش‌نویس بازگردانی کنی.</p>
+  {% endif %}
+
   <div class="grid">
     {% for p in products %}
     <article class="product-card manage-card">
@@ -23,23 +34,57 @@
         {% endif %}
       </div>
       <div class="pc-body">
-        <span class="pc-meta">{{ 'موجود' if p.is_available else 'ناموجود' }}</span>
+        <div class="manage-meta">
+          <span class="badge {{ product_status_classes.get(p.status, 'badge-hidden') }}">{{ product_status_labels.get(p.status, p.status) }}</span>
+          <span class="pc-meta manage-stock">{{ 'موجود' if p.is_available else 'ناموجود' }}</span>
+        </div>
         <b class="pc-title">{{ p.title }}</b>
         <div class="pc-price"><strong>{{ '{:,}'.format(p.price_toman) }} تومان</strong></div>
+        {% if archived_view %}
+        <div class="manage-actions">
+          <form method="post" action="/seller/products/{{ p.id }}/restore">
+            <input type="hidden" name="csrf" value="{{ csrf }}">
+            <button class="btn small" type="submit">{{ icon('refresh') }}<span>بازگردانی به پیش‌نویس</span></button>
+          </form>
+        </div>
+        {% else %}
         <div class="manage-actions">
           <a class="btn ghost small" href="/seller/products/{{ p.id }}/edit">{{ icon('edit') }}<span>ویرایش</span></a>
+          {% if p.status in ['draft', 'unpublished'] %}
+          <form method="post" action="/seller/products/{{ p.id }}/publish">
+            <input type="hidden" name="csrf" value="{{ csrf }}">
+            <button class="btn small" type="submit">{{ icon('eye') }}<span>انتشار</span></button>
+          </form>
+          {% elif p.status == 'published' %}
+          <form method="post" action="/seller/products/{{ p.id }}/unpublish">
+            <input type="hidden" name="csrf" value="{{ csrf }}">
+            <button class="btn ghost small" type="submit">{{ icon('eye-off') }}<span>لغو انتشار</span></button>
+          </form>
+          {% endif %}
+          <form method="post" action="/seller/products/{{ p.id }}/archive">
+            <input type="hidden" name="csrf" value="{{ csrf }}">
+            <button class="btn ghost small" type="submit">{{ icon('archive') }}<span>آرشیو</span></button>
+          </form>
+        </div>
+        <div class="manage-secondary">
           <form class="delete-form" method="post" action="/seller/products/{{ p.id }}/delete">
             <input type="hidden" name="csrf" value="{{ csrf }}">
             <button class="danger" type="submit">{{ icon('trash') }}<span>حذف از ویترین</span></button>
           </form>
         </div>
+        {% endif %}
       </div>
     </article>
     {% else %}
     <div class="empty-state">
-      {{ icon('package') }}
+      {{ icon('archive' if archived_view else 'package') }}
+      {% if archived_view %}
+      <p>هنوز محصولی در آرشیو نیست.</p>
+      <a class="btn ghost" href="/seller/products">{{ icon('arrow-right') }}<span>بازگشت به محصولات فعال</span></a>
+      {% else %}
       <p>هنوز محصولی اضافه نکردی.</p>
       <a class="btn ghost" href="/seller/products/new">{{ icon('plus') }}<span>افزودن اولین محصول</span></a>
+      {% endif %}
     </div>
     {% endfor %}
   </div>

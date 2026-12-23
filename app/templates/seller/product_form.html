@@ -1,14 +1,22 @@
 {% extends 'base.html' %}
 {% from '_icons.html' import icon %}
 {% set is_edit = product is defined and product is not none %}
+{% block title %}{{ 'ویرایش محصول' if is_edit else 'محصول جدید' }} | شلف{% endblock %}
 {% block content %}
 <section class="section form-section">
   <div class="form-header">
     <a class="back-link" href="/seller/products">{{ icon('arrow-right') }}<span>بازگشت به محصولات</span></a>
     <span class="eyebrow">{{ icon('package') }} {{ 'ویرایش محصول' if is_edit else 'محصول جدید' }}</span>
     <h1>{{ 'ویرایش محصول' if is_edit else 'افزودن محصول' }}</h1>
-    <p class="page-lead">{{ 'مشخصات، قیمت، موجودی و تصاویر محصول را به‌روزرسانی کن.' if is_edit else 'عکس، قیمت و مشخصات محصول را وارد کن تا در ویترین نمایش داده شود.' }}</p>
+    <p class="page-lead">{{ 'مشخصات، قیمت، موجودی و تصاویر محصول را به‌روزرسانی کن.' if is_edit else 'عکس، قیمت و مشخصات محصول را وارد کن؛ می‌توانی آن را پیش‌نویس نگه داری یا منتشر کنی.' }}</p>
+    {% if is_edit %}
+    <div class="badge-row edit-status-row">
+      <span class="badge {{ product_status_classes.get(product.status, 'badge-hidden') }}">{{ icon('eye') }}<span>وضعیت: {{ product_status_labels.get(product.status, product.status) }}</span></span>
+      <span class="muted small-note">{{ product.images|length }} تصویر ثبت‌شده</span>
+    </div>
+    {% endif %}
   </div>
+
   <form class="form-card" method="post" action="{{ '/seller/products/' ~ product.id ~ '/edit' if is_edit else '/seller/products/new' }}" enctype="multipart/form-data">
     <input type="hidden" name="csrf" value="{{ csrf }}">
     <div class="form-grid">
@@ -19,11 +27,12 @@
       <label class="field"><span>کد محصول (اختیاری)</span><input name="sku" maxlength="64" value="{{ product.sku or '' if is_edit else '' }}"></label>
       {% if is_edit and product.images %}
       <div class="field full">
-        <span>تصاویر فعلی (برای حذف، تصویر را انتخاب کنید)</span>
+        <span>تصاویر فعلی (برای حذف با ذخیره تغییرات، تصویر را انتخاب کنید)</span>
         <div class="existing-images">
           {% for img in product.images %}
           <label class="existing-image">
             <img src="/media/{{ img.storage_key }}" alt="{{ product.title }} - تصویر {{ loop.index }}">
+            <span class="existing-image-order">تصویر {{ loop.index }}</span>
             <span class="existing-image-remove"><input type="checkbox" name="remove_image_ids" value="{{ img.id }}"><span>حذف</span></span>
           </label>
           {% endfor %}
@@ -38,8 +47,107 @@
     </div>
     <div class="form-actions">
       <p class="muted small-note">تصاویر به صورت خودکار به WebP تبدیل می‌شوند. حداقل یک تصویر برای هر محصول لازم است.</p>
-      <button class="btn" type="submit">{{ icon('check') }}<span>{{ 'ذخیره تغییرات' if is_edit else 'ذخیره محصول' }}</span></button>
+      {% if is_edit %}
+      <button class="btn" type="submit">{{ icon('check') }}<span>ذخیره تغییرات</span></button>
+      {% else %}
+      <div class="form-actions-buttons">
+        <button class="btn ghost" type="submit" name="status" value="draft">{{ icon('edit') }}<span>ذخیره پیش‌نویس</span></button>
+        <button class="btn" type="submit" name="status" value="published">{{ icon('check') }}<span>ذخیره و انتشار</span></button>
+      </div>
+      {% endif %}
     </div>
   </form>
+
+  {% if is_edit %}
+  <section class="panel lifecycle-panel" aria-label="مدیریت وضعیت انتشار محصول">
+    <div class="panel-head">
+      <h2>{{ icon('eye') }} وضعیت انتشار محصول</h2>
+      <span class="badge {{ product_status_classes.get(product.status, 'badge-hidden') }}">{{ product_status_labels.get(product.status, product.status) }}</span>
+    </div>
+    {% if product.status == 'published' %}
+    <p class="panel-note">این محصول در ویترین عمومی نمایش داده می‌شود؛ در صورت انتشار فروشگاه. با لغو انتشار، محصول از ویترین عمومی خارج می‌شود اما اطلاعات و تصاویر آن باقی می‌ماند.</p>
+    {% elif product.status == 'unpublished' %}
+    <p class="panel-note">انتشار این محصول متوقف شده و در ویترین عمومی نمایش داده نمی‌شود. می‌توانی دوباره آن را منتشر کنی یا آرشیو کنی.</p>
+    {% else %}
+    <p class="panel-note">این محصول پیش‌نویس است و فقط در پنل شما و پیش‌نمایش خصوصی دیده می‌شود. برای نمایش در ویترین عمومی، آن را منتشر کن.</p>
+    {% endif %}
+    <div class="lifecycle-actions">
+      {% if product.status in ['draft', 'unpublished'] %}
+      <form method="post" action="/seller/products/{{ product.id }}/publish">
+        <input type="hidden" name="csrf" value="{{ csrf }}">
+        <button class="btn small" type="submit">{{ icon('eye') }}<span>انتشار محصول</span></button>
+      </form>
+      {% elif product.status == 'published' %}
+      <form method="post" action="/seller/products/{{ product.id }}/unpublish">
+        <input type="hidden" name="csrf" value="{{ csrf }}">
+        <button class="btn ghost small" type="submit">{{ icon('eye-off') }}<span>لغو انتشار محصول</span></button>
+      </form>
+      {% endif %}
+      <form method="post" action="/seller/products/{{ product.id }}/archive">
+        <input type="hidden" name="csrf" value="{{ csrf }}">
+        <button class="btn ghost small" type="submit">{{ icon('archive') }}<span>آرشیو محصول</span></button>
+      </form>
+      <a class="link-arrow" href="/seller/store/preview/p/{{ product.id }}" target="_blank" rel="noopener"><span>مشاهده پیش‌نمایش خصوصی</span>{{ icon('external') }}</a>
+    </div>
+  </section>
+
+  {% if product.images %}
+  <section class="panel image-manager" id="images" aria-label="مدیریت تصاویر محصول">
+    <div class="panel-head">
+      <h2>{{ icon('camera') }} مدیریت تصاویر محصول</h2>
+      <span class="eyebrow">{{ product.images|length }} تصویر از حداکثر ۵</span>
+    </div>
+    <p class="panel-note">تصویر اول به‌عنوان تصویر اصلی محصول نمایش داده می‌شود. با دکمه‌های بالا و پایین ترتیب را تغییر بده، هر تصویر را جایگزین کن یا حذف کن. برای افزودن تصویر جدید از فرم بالا استفاده کن.</p>
+    <ol class="image-manager-list">
+      {% for img in product.images %}
+      <li class="image-manager-item">
+        <div class="image-manager-thumb">
+          <img src="/media/{{ img.storage_key }}" alt="{{ product.title }} - تصویر {{ loop.index }}" loading="lazy">
+          <span class="image-position">{{ loop.index }}</span>
+        </div>
+        <div class="image-manager-body">
+          <div class="image-manager-head">
+            <b>تصویر {{ loop.index }}{% if loop.first %} <span class="muted">(تصویر اصلی)</span>{% endif %}</b>
+            {% if product.images|length > 1 %}
+            <div class="image-order-actions">
+              <form method="post" action="/seller/products/{{ product.id }}/images/{{ img.id }}/move">
+                <input type="hidden" name="csrf" value="{{ csrf }}">
+                <input type="hidden" name="direction" value="up">
+                <button class="btn ghost small" type="submit" {% if loop.first %}disabled{% endif %} aria-label="انتقال تصویر {{ loop.index }} به بالا">{{ icon('arrow-up') }}<span>بالا</span></button>
+              </form>
+              <form method="post" action="/seller/products/{{ product.id }}/images/{{ img.id }}/move">
+                <input type="hidden" name="csrf" value="{{ csrf }}">
+                <input type="hidden" name="direction" value="down">
+                <button class="btn ghost small" type="submit" {% if loop.last %}disabled{% endif %} aria-label="انتقال تصویر {{ loop.index }} به پایین">{{ icon('arrow-down') }}<span>پایین</span></button>
+              </form>
+            </div>
+            {% endif %}
+          </div>
+          <div class="image-manager-actions">
+            <form class="image-replace-form" method="post" action="/seller/products/{{ product.id }}/images/{{ img.id }}/replace" enctype="multipart/form-data">
+              <input type="hidden" name="csrf" value="{{ csrf }}">
+              <label class="field">
+                <span>فایل جایگزین برای تصویر {{ loop.index }}</span>
+                <input name="image" type="file" accept="image/jpeg,image/png,image/webp" required>
+              </label>
+              <button class="btn ghost small" type="submit">{{ icon('refresh') }}<span>جایگزینی تصویر</span></button>
+            </form>
+            {% if product.images|length > 1 %}
+            <form class="image-remove-form" method="post" action="/seller/products/{{ product.id }}/images/{{ img.id }}/remove">
+              <input type="hidden" name="csrf" value="{{ csrf }}">
+              <button class="btn ghost small danger-btn" type="submit">{{ icon('trash') }}<span>حذف تصویر</span></button>
+            </form>
+            {% endif %}
+          </div>
+        </div>
+      </li>
+      {% endfor %}
+    </ol>
+    {% if product.images|length == 1 %}
+    <p class="muted small-note">حداقل یک تصویر برای هر محصول لازم است؛ برای حذف این تصویر ابتدا تصویر دیگری اضافه کن.</p>
+    {% endif %}
+  </section>
+  {% endif %}
+  {% endif %}
 </section>
 {% endblock %}

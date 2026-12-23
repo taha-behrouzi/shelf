@@ -190,7 +190,12 @@
             <td>{{ p.category.name_fa if p.category else '—' }}</td>
             <td><bdi dir="ltr">{{ '{:,}'.format(p.price_toman) }}</bdi> تومان</td>
             <td>{{ 'موجود' if p.is_available else 'ناموجود' }}</td>
-            <td><span class="badge {{ 'badge-active' if p.is_active else 'badge-hidden' }}">{{ 'فعال' if p.is_active else 'غیرفعال' }}</span></td>
+            <td>
+              <div class="badge-row">
+                <span class="badge {{ product_status_classes.get(p.status, 'badge-hidden') }}">{{ product_status_labels.get(p.status, p.status) }}</span>
+                {% if not p.is_active %}<span class="badge badge-hidden">حذف‌شده</span>{% endif %}
+              </div>
+            </td>
             <td><bdi dir="ltr">{{ p.created_at.strftime('%Y-%m-%d') if p.created_at else '—' }}</bdi></td>
           </tr>
           {% endfor %}

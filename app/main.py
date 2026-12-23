@@ -110,6 +110,14 @@ SELLER_NOTICES = {
     "profile": "اطلاعات حساب کاربری به‌روزرسانی شد.",
     "password": "رمز عبور تغییر کرد و سایر نشست‌های فعال بسته شدند.",
     "product_updated": "محصول به‌روزرسانی شد.",
+    "product_draft": "محصول به‌عنوان پیش‌نویس ذخیره شد و در ویترین عمومی نمایش داده نمی‌شود.",
+    "product_published": "محصول منتشر شد و در صورت انتشار فروشگاه در ویترین عمومی نمایش داده می‌شود.",
+    "product_unpublished": "انتشار محصول متوقف شد و از ویترین عمومی خارج شد.",
+    "product_archived": "محصول آرشیو شد و از فهرست محصولات فعال خارج شد.",
+    "product_restored": "محصول از آرشیو بازگردانده شد و در وضعیت پیش‌نویس قرار گرفت.",
+    "image_replaced": "تصویر محصول جایگزین شد.",
+    "image_removed": "تصویر محصول حذف شد.",
+    "image_reordered": "ترتیب تصاویر محصول به‌روزرسانی شد.",
 }
 AUDIT_LABELS = {
     "subscription.changed": "تغییر پلن اشتراک",
@@ -123,6 +131,19 @@ PHONE_RE = re.compile(r"^[0-9+\-\s()]{3,30}$")
 EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
 HANDLE_RE = re.compile(r"^[a-z0-9._]{2,60}$")
 TELEGRAM_RE = re.compile(r"^[a-z0-9_]{2,60}$")
+PRODUCT_STATUS_LABELS = {
+    "draft": "پیش‌نویس",
+    "published": "منتشرشده",
+    "unpublished": "منتشرنشده",
+    "archived": "آرشیوشده",
+}
+PRODUCT_STATUS_CLASSES = {
+    "draft": "badge-hidden",
+    "published": "badge-public",
+    "unpublished": "badge-warning",
+    "archived": "badge-archived",
+}
+PRODUCT_CREATE_STATUSES = {"draft", "published"}
 
 
 def public_store_filters():
@@ -130,6 +151,10 @@ def public_store_filters():
         Store.is_public == True, Store.is_published == True,
         Store.onboarding_completed_at.is_not(None), User.is_active == True,
     )
+
+
+def public_product_filters():
+    return (Product.is_active == True, Product.status == "published")
 
 
 def normalize_contact(phone: str, email: str, instagram: str, telegram: str, website: str):
@@ -425,6 +450,8 @@ def ctx(request, **kw):
         "csrf": getattr(request.state, "csrf", ""),
         "anon_csrf": getattr(request.state, "anon_csrf", ""),
         "public_base_url": settings.public_base_url.rstrip("/"),
+        "product_status_labels": PRODUCT_STATUS_LABELS,
+        "product_status_classes": PRODUCT_STATUS_CLASSES,
         **kw,
     }
 
@@ -534,6 +561,12 @@ def owner_store(db, user):
     return store
 
 
+def lock_owned_store(db, user):
+    store = owner_store(db, user)
+    db.scalar(select(Store.id).where(Store.id == store.id).with_for_update())
+    return store.id
+
+
 def save_image(upload: UploadFile):
     raw = upload.file.read(2 * 1024 * 1024 + 1)
     if not raw or len(raw) > 2 * 1024 * 1024:
@@ -613,7 +646,7 @@ def health_alias(db: Session = Depends(get_db)):
 def home(request: Request, db: Session = Depends(get_db)):
     products = db.scalars(
         select(Product).join(Store).join(User, User.id == Store.owner_user_id).where(
-            Product.is_active == True, *public_store_filters(),
+            *public_product_filters(), *public_store_filters(),
         ).order_by(Product.created_at.desc()).limit(8)
     ).all()
     return page(request, "public/home.html", products=products)
@@ -835,7 +868,9 @@ def dashboard(request: Request, user: User = Depends(require_user), db: Session 
     store = owner_store(db, user)
     sub = active_subscription(db, store)
     products = db.scalars(
-        select(Product).where(Product.store_id == store.id, Product.is_active == True).order_by(Product.created_at.desc())
+        select(Product).where(
+            Product.store_id == store.id, Product.is_active == True, Product.status != "archived"
+        ).order_by(Product.created_at.desc())
     ).all()
     inquiries = db.scalars(
         select(Inquiry).where(Inquiry.store_id == store.id).order_by(Inquiry.created_at.desc()).limit(5)
@@ -1031,7 +1066,7 @@ def store_preview(request: Request, user: User = Depends(require_user), db: Sess
     store = owner_store(db, user)
     products = db.scalars(
         select(Product).options(joinedload(Product.images)).where(
-            Product.store_id == store.id, Product.is_active == True
+            Product.store_id == store.id, Product.is_active == True, Product.status != "archived"
         ).order_by(Product.created_at.desc())
     ).unique().all()
     return page(request, "public/store.html", store=store, products=products, preview=True)
@@ -1047,7 +1082,8 @@ def store_preview_product(
     store = owner_store(db, user)
     product = db.scalar(
         select(Product).options(joinedload(Product.images), joinedload(Product.category)).where(
-            Product.id == product_id, Product.store_id == store.id, Product.is_active == True
+            Product.id == product_id, Product.store_id == store.id,
+            Product.is_active == True, Product.status != "archived",
         )
     )
     if not product:
@@ -1171,26 +1207,58 @@ def seller_password(
 
 @app.get("/seller/products")
 def products_page(
-    request: Request, ok: str = "", user: User = Depends(require_user), db: Session = Depends(get_db),
+    request: Request, view: str = "", ok: str = "",
+    user: User = Depends(require_user), db: Session = Depends(get_db),
 ):
     if user.role != "seller":
         raise HTTPException(404)
     store = owner_store(db, user)
+    archived_view = view == "archived"
+    base = (Product.store_id == store.id, Product.is_active == True)
+    if archived_view:
+        product_filter = (Product.status == "archived",)
+    else:
+        product_filter = (Product.status != "archived",)
     products = db.scalars(
-        select(Product).options(joinedload(Product.images)).where(
-            Product.store_id == store.id, Product.is_active == True
-        ).order_by(Product.created_at.desc())
+        select(Product).options(joinedload(Product.images)).where(*base, *product_filter)
+        .order_by(Product.created_at.desc())
     ).unique().all()
+    active_count = db.scalar(
+        select(func.count(Product.id)).where(*base, Product.status != "archived")
+    ) or 0
+    archived_count = db.scalar(
+        select(func.count(Product.id)).where(*base, Product.status == "archived")
+    ) or 0
     return page(
         request, "seller/products.html", store=store, products=products,
+        archived_view=archived_view, active_count=active_count, archived_count=archived_count,
         notice=SELLER_NOTICES.get(ok),
     )
 
 
-def product_form_page(request, categories, product=None, error: str | None = None):
+def product_form_page(
+    request, categories, product=None, error: str | None = None, notice: str | None = None,
+):
     return page(
-        request, "seller/product_form.html", categories=categories, product=product, error=error,
+        request, "seller/product_form.html", categories=categories, product=product,
+        error=error, notice=notice,
     )
+
+
+def load_editable_product(db: Session, store_id: int, product_id: int):
+    return db.scalar(
+        select(Product).options(joinedload(Product.images), joinedload(Product.category)).where(
+            Product.id == product_id, Product.store_id == store_id,
+            Product.is_active == True, Product.status != "archived",
+        )
+    )
+
+
+def product_error_page(request, db: Session, store_id: int, product_id: int, error: str, product=None):
+    if product is None:
+        product = load_editable_product(db, store_id, product_id)
+    categories = db.scalars(select(Category).order_by(Category.id)).all()
+    return product_form_page(request, categories, product=product, error=error)
 
 
 @app.get("/seller/products/new")
@@ -1202,7 +1270,7 @@ def product_new(request: Request, user: User = Depends(require_user), db: Sessio
 
 @app.get("/seller/products/{product_id}/edit")
 def product_edit_page(
-    request: Request, product_id: int = Path(ge=1, le=DB_ID_MAX),
+    request: Request, product_id: int = Path(ge=1, le=DB_ID_MAX), ok: str = "",
     user: User = Depends(require_user), db: Session = Depends(get_db),
 ):
     if user.role != "seller":
@@ -1210,13 +1278,15 @@ def product_edit_page(
     store = owner_store(db, user)
     product = db.scalar(
         select(Product).options(joinedload(Product.images), joinedload(Product.category)).where(
-            Product.id == product_id, Product.store_id == store.id, Product.is_active == True
+            Product.id == product_id, Product.store_id == store.id,
+            Product.is_active == True, Product.status != "archived",
         )
     )
     if not product:
         raise HTTPException(404)
     return product_form_page(
         request, db.scalars(select(Category).order_by(Category.id)).all(), product=product,
+        notice=SELLER_NOTICES.get(ok),
     )
 
 
@@ -1224,8 +1294,8 @@ def product_edit_page(
 async def product_create(
     request: Request, title: str = Form(...), description: str = Form(""), price_toman: int = Form(...),
     category_id: int = Form(...), sku: str = Form(""), is_available: bool = Form(False),
-    csrf: str = Form(...), images: list[UploadFile] = File(...), user: User = Depends(require_user),
-    db: Session = Depends(get_db),
+    status: str = Form("published"), csrf: str = Form(...), images: list[UploadFile] = File(...),
+    user: User = Depends(require_user), db: Session = Depends(get_db),
 ):
     check_csrf(request, csrf)
     if user.role != "seller":
@@ -1235,11 +1305,15 @@ async def product_create(
     store = owner_store(db, user)
     sub = active_subscription(db, store, commit=False)
     count = db.scalar(
-        select(func.count(Product.id)).where(Product.store_id == store.id, Product.is_active == True)
+        select(func.count(Product.id)).where(
+            Product.store_id == store.id, Product.is_active == True, Product.status != "archived"
+        )
     ) or 0
     cats = db.scalars(select(Category)).all()
     if sub.plan == "free" and count >= 10:
         return product_form_page(request, cats, error="در پلن رایگان حداکثر ۱۰ محصول فعال دارید.")
+    if status not in PRODUCT_CREATE_STATUSES:
+        return product_form_page(request, cats, error="وضعیت محصول معتبر نیست.")
     if (
         len(title.strip()) < 1 or len(title) > 160 or len(description) > 5000
         or price_toman <= 0 or price_toman > MAX_PRICE_TOMAN
@@ -1261,7 +1335,8 @@ async def product_create(
             keys.append((key, size))
         p = Product(
             store_id=store.id, category_id=category_id, title=title.strip(),
-            description=description.strip(), price_toman=price_toman, sku=sku_value, is_available=is_available,
+            description=description.strip(), price_toman=price_toman, sku=sku_value,
+            is_available=is_available, status=status,
         )
         db.add(p)
         db.flush()
@@ -1283,6 +1358,8 @@ async def product_create(
         for key, _ in keys:
             (MEDIA / key).unlink(missing_ok=True)
         raise
+    if status == "draft":
+        return RedirectResponse("/seller/products?ok=product_draft", 303)
     return RedirectResponse("/seller/products", 303)
 
 
@@ -1307,7 +1384,8 @@ async def product_update(
     db.scalar(select(Store.id).where(Store.id == store_id).with_for_update())
     product = db.scalar(
         select(Product).options(joinedload(Product.images), joinedload(Product.category)).where(
-            Product.id == product_id, Product.store_id == store_id, Product.is_active == True
+            Product.id == product_id, Product.store_id == store_id,
+            Product.is_active == True, Product.status != "archived",
         )
     )
     if not product:
@@ -1363,7 +1441,8 @@ async def product_update(
             (MEDIA / key).unlink(missing_ok=True)
         current = db.scalar(
             select(Product).options(joinedload(Product.images)).where(
-                Product.id == product_id, Product.store_id == store_id, Product.is_active == True
+                Product.id == product_id, Product.store_id == store_id,
+                Product.is_active == True, Product.status != "archived",
             )
         )
         return product_form_page(request, cats, product=current, error=str(exc))
@@ -1373,7 +1452,8 @@ async def product_update(
             (MEDIA / key).unlink(missing_ok=True)
         current = db.scalar(
             select(Product).options(joinedload(Product.images)).where(
-                Product.id == product_id, Product.store_id == store_id, Product.is_active == True
+                Product.id == product_id, Product.store_id == store_id,
+                Product.is_active == True, Product.status != "archived",
             )
         )
         return product_form_page(request, cats, product=current, error="اطلاعات محصول تکراری یا نامعتبر است.")
@@ -1400,7 +1480,8 @@ def product_delete(
     db.scalar(select(Store.id).where(Store.id == store.id).with_for_update())
     p = db.scalar(
         select(Product).options(joinedload(Product.images)).where(
-            Product.id == product_id, Product.store_id == store.id, Product.is_active == True
+            Product.id == product_id, Product.store_id == store.id,
+            Product.is_active == True, Product.status != "archived",
         )
     )
     if not p:
@@ -1410,10 +1491,268 @@ def product_delete(
         db.delete(img)
     p.is_active = False
     p.is_available = False
+    p.status = "archived"
     db.commit()
     for key in keys:
         (MEDIA / key).unlink(missing_ok=True)
     return RedirectResponse("/seller/products", 303)
+
+
+@app.post("/seller/products/{product_id}/publish")
+def product_publish(
+    request: Request, product_id: int = Path(ge=1, le=DB_ID_MAX), csrf: str = Form(...),
+    user: User = Depends(require_user), db: Session = Depends(get_db),
+):
+    check_csrf(request, csrf)
+    if user.role != "seller":
+        raise HTTPException(404)
+    enforce_rate_limit(db, request, "product-lifecycle", 120, 3600, identity=str(user.id))
+    lock_active_seller(db, user)
+    store_id = lock_owned_store(db, user)
+    product = db.scalar(select(Product).where(
+        Product.id == product_id, Product.store_id == store_id, Product.is_active == True
+    ))
+    if not product:
+        raise HTTPException(404)
+    if product.status == "archived":
+        raise HTTPException(409, "محصول آرشیوشده را ابتدا بازگردانی کنید.")
+    if product.status == "published":
+        raise HTTPException(409, "محصول قبلاً منتشر شده است.")
+    image_count = db.scalar(
+        select(func.count(ProductImage.id)).where(ProductImage.product_id == product.id)
+    ) or 0
+    if image_count < 1:
+        raise HTTPException(409, "محصول بدون تصویر قابل انتشار نیست.")
+    product.status = "published"
+    product.updated_at = datetime.now(timezone.utc)
+    db.commit()
+    return RedirectResponse("/seller/products?ok=product_published", 303)
+
+
+@app.post("/seller/products/{product_id}/unpublish")
+def product_unpublish(
+    request: Request, product_id: int = Path(ge=1, le=DB_ID_MAX), csrf: str = Form(...),
+    user: User = Depends(require_user), db: Session = Depends(get_db),
+):
+    check_csrf(request, csrf)
+    if user.role != "seller":
+        raise HTTPException(404)
+    enforce_rate_limit(db, request, "product-lifecycle", 120, 3600, identity=str(user.id))
+    lock_active_seller(db, user)
+    store_id = lock_owned_store(db, user)
+    product = db.scalar(select(Product).where(
+        Product.id == product_id, Product.store_id == store_id, Product.is_active == True
+    ))
+    if not product:
+        raise HTTPException(404)
+    if product.status == "archived":
+        raise HTTPException(409, "محصول آرشیوشده قابل لغو انتشار نیست.")
+    if product.status != "published":
+        raise HTTPException(409, "فقط محصول منتشرشده را می‌توان لغو انتشار کرد.")
+    product.status = "unpublished"
+    product.updated_at = datetime.now(timezone.utc)
+    db.commit()
+    return RedirectResponse("/seller/products?ok=product_unpublished", 303)
+
+
+@app.post("/seller/products/{product_id}/archive")
+def product_archive(
+    request: Request, product_id: int = Path(ge=1, le=DB_ID_MAX), csrf: str = Form(...),
+    user: User = Depends(require_user), db: Session = Depends(get_db),
+):
+    check_csrf(request, csrf)
+    if user.role != "seller":
+        raise HTTPException(404)
+    enforce_rate_limit(db, request, "product-lifecycle", 120, 3600, identity=str(user.id))
+    lock_active_seller(db, user)
+    store_id = lock_owned_store(db, user)
+    product = db.scalar(select(Product).where(
+        Product.id == product_id, Product.store_id == store_id, Product.is_active == True
+    ))
+    if not product:
+        raise HTTPException(404)
+    if product.status == "archived":
+        raise HTTPException(409, "محصول قبلاً آرشیو شده است.")
+    product.status = "archived"
+    product.updated_at = datetime.now(timezone.utc)
+    db.commit()
+    return RedirectResponse("/seller/products?ok=product_archived", 303)
+
+
+@app.post("/seller/products/{product_id}/restore")
+def product_restore(
+    request: Request, product_id: int = Path(ge=1, le=DB_ID_MAX), csrf: str = Form(...),
+    user: User = Depends(require_user), db: Session = Depends(get_db),
+):
+    check_csrf(request, csrf)
+    if user.role != "seller":
+        raise HTTPException(404)
+    enforce_rate_limit(db, request, "product-lifecycle", 120, 3600, identity=str(user.id))
+    lock_active_seller(db, user)
+    store_id = lock_owned_store(db, user)
+    product = db.scalar(
+        select(Product).options(joinedload(Product.images)).where(
+            Product.id == product_id, Product.store_id == store_id, Product.is_active == True
+        )
+    )
+    if not product:
+        raise HTTPException(404)
+    if product.status != "archived":
+        raise HTTPException(409, "فقط محصول آرشیوشده قابل بازگردانی است.")
+    if not product.images:
+        raise HTTPException(409, "محصول بدون تصویر قابل بازگردانی نیست.")
+    store = db.get(Store, store_id)
+    if not store:
+        raise HTTPException(404)
+    sub = active_subscription(db, store, commit=False)
+    active_count = db.scalar(
+        select(func.count(Product.id)).where(
+            Product.store_id == store_id, Product.is_active == True, Product.status != "archived"
+        )
+    ) or 0
+    if sub.plan == "free" and active_count >= 10:
+        raise HTTPException(
+            409,
+            "در پلن رایگان حداکثر ۱۰ محصول فعال دارید؛ برای بازگردانی ابتدا یک محصول را آرشیو یا حذف کنید.",
+        )
+    product.status = "draft"
+    product.updated_at = datetime.now(timezone.utc)
+    db.commit()
+    return RedirectResponse("/seller/products?ok=product_restored", 303)
+
+
+@app.post("/seller/products/{product_id}/images/{image_id}/replace")
+async def product_image_replace(
+    request: Request, product_id: int = Path(ge=1, le=DB_ID_MAX),
+    image_id: int = Path(ge=1, le=DB_ID_MAX), image: UploadFile | None = File(None),
+    csrf: str = Form(...), user: User = Depends(require_user), db: Session = Depends(get_db),
+):
+    check_csrf(request, csrf)
+    if user.role != "seller":
+        raise HTTPException(404)
+    enforce_rate_limit(db, request, "product-images", 120, 3600, identity=str(user.id))
+    enforce_rate_limit(db, request, "upload", 30, 3600, identity=str(user.id))
+    lock_active_seller(db, user)
+    store_id = lock_owned_store(db, user)
+    product = load_editable_product(db, store_id, product_id)
+    if not product:
+        raise HTTPException(404)
+    target = next((img for img in product.images if img.id == image_id), None)
+    if target is None:
+        raise HTTPException(404)
+    if image is None or not (image.filename or "").strip():
+        return product_error_page(
+            request, db, store_id, product_id, "فایل تصویر معتبر نیست.", product=product,
+        )
+    old_key = target.storage_key
+    new_key = None
+    try:
+        new_key, size = await run_in_threadpool(save_image, image)
+        target.storage_key = new_key
+        target.size_bytes = size
+        target.mime_type = "image/webp"
+        product.updated_at = datetime.now(timezone.utc)
+        db.commit()
+    except ValueError as exc:
+        db.rollback()
+        if new_key:
+            (MEDIA / new_key).unlink(missing_ok=True)
+        current = load_editable_product(db, store_id, product_id)
+        return product_error_page(request, db, store_id, product_id, str(exc), product=current)
+    except IntegrityError:
+        db.rollback()
+        if new_key:
+            (MEDIA / new_key).unlink(missing_ok=True)
+        current = load_editable_product(db, store_id, product_id)
+        return product_error_page(
+            request, db, store_id, product_id, "ذخیره تصویر ناموفق بود.", product=current,
+        )
+    except Exception:
+        db.rollback()
+        if new_key:
+            (MEDIA / new_key).unlink(missing_ok=True)
+        raise
+    (MEDIA / old_key).unlink(missing_ok=True)
+    return RedirectResponse(f"/seller/products/{product_id}/edit?ok=image_replaced", 303)
+
+
+@app.post("/seller/products/{product_id}/images/{image_id}/remove")
+def product_image_remove(
+    request: Request, product_id: int = Path(ge=1, le=DB_ID_MAX),
+    image_id: int = Path(ge=1, le=DB_ID_MAX), csrf: str = Form(...),
+    user: User = Depends(require_user), db: Session = Depends(get_db),
+):
+    check_csrf(request, csrf)
+    if user.role != "seller":
+        raise HTTPException(404)
+    enforce_rate_limit(db, request, "product-images", 120, 3600, identity=str(user.id))
+    lock_active_seller(db, user)
+    store_id = lock_owned_store(db, user)
+    product = load_editable_product(db, store_id, product_id)
+    if not product:
+        raise HTTPException(404)
+    target = next((img for img in product.images if img.id == image_id), None)
+    if target is None:
+        raise HTTPException(404)
+    if len(product.images) <= 1:
+        return product_error_page(
+            request, db, store_id, product_id, "حداقل یک تصویر برای محصول لازم است.", product=product,
+        )
+    old_key = target.storage_key
+    remaining = sorted(
+        (img for img in product.images if img.id != target.id),
+        key=lambda img: (img.sort_order, img.id),
+    )
+    product.images.remove(target)
+    for idx, img in enumerate(remaining):
+        img.sort_order = idx
+    product.updated_at = datetime.now(timezone.utc)
+    try:
+        db.commit()
+    except Exception:
+        db.rollback()
+        raise
+    (MEDIA / old_key).unlink(missing_ok=True)
+    return RedirectResponse(f"/seller/products/{product_id}/edit?ok=image_removed", 303)
+
+
+@app.post("/seller/products/{product_id}/images/{image_id}/move")
+def product_image_move(
+    request: Request, product_id: int = Path(ge=1, le=DB_ID_MAX),
+    image_id: int = Path(ge=1, le=DB_ID_MAX), direction: str = Form(...),
+    csrf: str = Form(...), user: User = Depends(require_user), db: Session = Depends(get_db),
+):
+    check_csrf(request, csrf)
+    if user.role != "seller":
+        raise HTTPException(404)
+    enforce_rate_limit(db, request, "product-images", 120, 3600, identity=str(user.id))
+    if direction not in {"up", "down"}:
+        raise HTTPException(400, "جهت جابه‌جایی تصویر معتبر نیست.")
+    lock_active_seller(db, user)
+    store_id = lock_owned_store(db, user)
+    product = load_editable_product(db, store_id, product_id)
+    if not product:
+        raise HTTPException(404)
+    images = sorted(product.images, key=lambda img: (img.sort_order, img.id))
+    index = next((i for i, img in enumerate(images) if img.id == image_id), None)
+    if index is None:
+        raise HTTPException(404)
+    new_index = index - 1 if direction == "up" else index + 1
+    if not 0 <= new_index < len(images):
+        return product_error_page(
+            request, db, store_id, product_id,
+            "جابه‌جایی تصویر در این موقعیت امکان‌پذیر نیست.", product=product,
+        )
+    images[index], images[new_index] = images[new_index], images[index]
+    for order, img in enumerate(images):
+        img.sort_order = order
+    product.updated_at = datetime.now(timezone.utc)
+    try:
+        db.commit()
+    except Exception:
+        db.rollback()
+        raise
+    return RedirectResponse(f"/seller/products/{product_id}/edit?ok=image_reordered", 303)
 
 
 @app.get("/seller/inquiries")
@@ -1464,7 +1803,7 @@ def catalog(
     query = select(Product).join(Store).join(User, User.id == Store.owner_user_id).options(
         joinedload(Product.images), joinedload(Product.store), joinedload(Product.category)
     ).where(
-        Product.is_active == True, *public_store_filters(),
+        *public_product_filters(), *public_store_filters(),
     )
     if q:
         query = query.where(or_(
@@ -1513,7 +1852,7 @@ def media(request: Request, key: str, db: Session = Depends(get_db)):
     public_asset = False
     product_image = db.execute(
         select(
-            Store.owner_user_id, Product.is_active, Store.is_public, Store.is_published,
+            Store.owner_user_id, Product.is_active, Product.status, Store.is_public, Store.is_published,
             Store.onboarding_completed_at, User.is_active,
         ).select_from(ProductImage)
         .join(Product, Product.id == ProductImage.product_id)
@@ -1522,10 +1861,16 @@ def media(request: Request, key: str, db: Session = Depends(get_db)):
         .where(ProductImage.storage_key == key)
     ).first()
     if product_image is not None:
-        owner_id, product_active, store_public, store_published, onboarded, owner_active = product_image
+        (
+            owner_id, product_active, product_status, store_public, store_published,
+            onboarded, owner_active,
+        ) = product_image
         if requester is not None and requester.role == "seller" and requester.id == owner_id:
             allowed = True
-        elif product_active and store_public and store_published and onboarded is not None and owner_active:
+        elif (
+            product_active and product_status == "published" and store_public
+            and store_published and onboarded is not None and owner_active
+        ):
             allowed = True
             public_asset = True
     else:
@@ -1569,7 +1914,7 @@ def admin_home(request: Request, ok: str = "", user: User = Depends(require_admi
     ) or 0
     active_pro = db.scalar(select(func.count(Subscription.id)).where(*pro_filter)) or 0
     active_products = db.scalar(
-        select(func.count(Product.id)).where(Product.is_active == True)
+        select(func.count(Product.id)).where(Product.is_active == True, Product.status != "archived")
     ) or 0
     total_inquiries = db.scalar(select(func.count(Inquiry.id))) or 0
     new_inquiries = db.scalar(
@@ -1671,7 +2016,7 @@ def admin_stores(
         prod_counts = {
             store_id: count for store_id, count in db.execute(
                 select(Product.store_id, func.count(Product.id)).where(
-                    Product.store_id.in_(ids), Product.is_active == True
+                    Product.store_id.in_(ids), Product.is_active == True, Product.status != "archived"
                 ).group_by(Product.store_id)
             ).all()
         }
@@ -1728,7 +2073,9 @@ def admin_store_detail(
         select(Product).options(joinedload(Product.images), joinedload(Product.category))
         .where(Product.store_id == store.id).order_by(Product.created_at.desc())
     ).unique().all()
-    active_products = sum(1 for p in products if p.is_active)
+    active_products = sum(
+        1 for p in products if p.is_active and p.status != "archived"
+    )
     inquiry_counts = {"new": 0, "answered": 0, "resolved": 0}
     for status_value, count_value in db.execute(
         select(Inquiry.status, func.count(Inquiry.id)).where(Inquiry.store_id == store.id).group_by(Inquiry.status)
@@ -2006,7 +2353,7 @@ def product_public(request: Request, slug: str, product_id: int = Path(ge=1, le=
         raise HTTPException(404)
     p = db.scalar(
         select(Product).options(joinedload(Product.images), joinedload(Product.category)).where(
-            Product.id == product_id, Product.store_id == store.id, Product.is_active == True
+            Product.id == product_id, Product.store_id == store.id, *public_product_filters()
         )
     )
     if not p:
@@ -2032,7 +2379,7 @@ def inquire(
         raise HTTPException(404)
     p = db.scalar(
         select(Product).where(
-            Product.id == product_id, Product.store_id == store.id, Product.is_active == True
+            Product.id == product_id, Product.store_id == store.id, *public_product_filters()
         )
     )
     if not p:
@@ -2067,7 +2414,7 @@ def store_public(request: Request, slug: str, db: Session = Depends(get_db)):
         raise HTTPException(404)
     products = db.scalars(
         select(Product).options(joinedload(Product.images)).where(
-            Product.store_id == store.id, Product.is_active == True
+            Product.store_id == store.id, *public_product_filters()
         ).order_by(Product.created_at.desc())
     ).unique().all()
     return page(request, "public/store.html", store=store, products=products)

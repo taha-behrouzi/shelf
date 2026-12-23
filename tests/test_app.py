@@ -74,16 +74,35 @@ def png_bytes(size=(64, 64)):
     return buf.getvalue()
 
 
-def create_product(client, title="Test Product", sku="SKU-1", content=None, filename="photo.png"):
+def create_product(
+    client, title="Test Product", sku="SKU-1", content=None, filename="photo.png",
+    status=None, count=1,
+):
     page = client.get("/seller/products/new")
     token = csrf_from(page.text)
-    files = [("images", (filename, content if content is not None else png_bytes(), "image/png"))]
+    if count == 1:
+        files = [("images", (filename, content if content is not None else png_bytes(), "image/png"))]
+    else:
+        files = [
+            (
+                "images",
+                (
+                    f"photo{i + 1}.png",
+                    content if content is not None else png_bytes((72 + i, 72 + i)),
+                    "image/png",
+                ),
+            )
+            for i in range(count)
+        ]
+    data = {
+        "title": title, "description": "Test description", "price_toman": "120000",
+        "category_id": str(category_id()), "sku": sku, "is_available": "true", "csrf": token,
+    }
+    if status is not None:
+        data["status"] = status
     return client.post(
         "/seller/products/new",
-        data={
-            "title": title, "description": "Test description", "price_toman": "120000",
-            "category_id": str(category_id()), "sku": sku, "is_available": "true", "csrf": token,
-        },
+        data=data,
         files=files,
         headers=headers(),
         follow_redirects=False,
@@ -1869,6 +1888,557 @@ def test_product_editing_fields_sku_images_and_tenant_isolation(client):
     assert not (MEDIA / product_keys[0]).exists()
 
 
+def test_product_image_management_reorder_replace_remove_and_security(client):
+    assert signup(client, handle="imgmanager", store="Image Store").status_code == 303
+    assert onboard(client, slug="image-store", name="Image Store").status_code == 303
+    r = create_product(client, title="Gallery Product", sku="GAL-1", count=3)
+    assert r.status_code == 303 and r.headers["location"] == "/seller/products"
+    with SessionLocal() as db:
+        product = db.scalar(select(Product).where(Product.sku == "GAL-1"))
+        assert product is not None
+        product_id = product.id
+        images = sorted(product.images, key=lambda img: (img.sort_order, img.id))
+        image_ids = [img.id for img in images]
+        image_keys = [img.storage_key for img in images]
+        assert [img.sort_order for img in images] == [0, 1, 2]
+    assert len(set(image_keys)) == 3 and all((MEDIA / key).is_file() for key in image_keys)
+    assert {path.name for path in MEDIA.glob("*.webp")} == set(image_keys)
+
+    edit_page = client.get(f"/seller/products/{product_id}/edit")
+    assert edit_page.status_code == 200
+    for snippet in (
+        "مدیریت تصاویر محصول",
+        f"/seller/products/{product_id}/images/{image_ids[1]}/replace",
+        f"/seller/products/{product_id}/images/{image_ids[1]}/remove",
+        f"/seller/products/{product_id}/images/{image_ids[1]}/move",
+        "انتقال تصویر", "جایگزینی تصویر", "حذف تصویر",
+    ):
+        assert snippet in edit_page.text, snippet
+    token = csrf_from(edit_page.text)
+
+    for path, extra in (
+        (f"/seller/products/{product_id}/images/{image_ids[0]}/move", {"direction": "down"}),
+        (f"/seller/products/{product_id}/images/{image_ids[0]}/replace", {}),
+        (f"/seller/products/{product_id}/images/{image_ids[0]}/remove", {}),
+    ):
+        assert client.post(
+            path, data={**extra, "csrf": "bad"}, headers=headers(),
+        ).status_code == 403
+        assert client.post(
+            path, data={**extra, "csrf": token}, headers=headers("http://evil.example"),
+        ).status_code == 403
+
+    r = client.post(
+        f"/seller/products/{product_id}/images/{image_ids[1]}/move",
+        data={"direction": "up", "csrf": token}, headers=headers(), follow_redirects=False,
+    )
+    assert r.status_code == 303
+    assert r.headers["location"] == f"/seller/products/{product_id}/edit?ok=image_reordered"
+    reordered_page = client.get(r.headers["location"])
+    assert "ترتیب تصاویر محصول به‌روزرسانی شد." in reordered_page.text
+    with SessionLocal() as db:
+        images = sorted(
+            db.scalars(select(ProductImage).where(ProductImage.product_id == product_id)).all(),
+            key=lambda img: (img.sort_order, img.id),
+        )
+        assert [img.id for img in images] == [image_ids[1], image_ids[0], image_ids[2]]
+        assert [img.storage_key for img in images] == [image_keys[1], image_keys[0], image_keys[2]]
+        assert [img.sort_order for img in images] == [0, 1, 2]
+    public_page = client.get(f"/image-store/p/{product_id}")
+    assert public_page.status_code == 200
+    assert f'class="detail-img" src="/media/{image_keys[1]}"' in public_page.text
+
+    r = client.post(
+        f"/seller/products/{product_id}/images/{image_ids[1]}/move",
+        data={"direction": "down", "csrf": token}, headers=headers(), follow_redirects=False,
+    )
+    assert r.status_code == 303
+    with SessionLocal() as db:
+        ordered = sorted(
+            db.scalars(select(ProductImage).where(ProductImage.product_id == product_id)).all(),
+            key=lambda img: (img.sort_order, img.id),
+        )
+        assert [img.id for img in ordered] == image_ids
+        assert [img.storage_key for img in ordered] == image_keys
+
+    r = client.post(
+        f"/seller/products/{product_id}/images/{image_ids[0]}/move",
+        data={"direction": "up", "csrf": token}, headers=headers(),
+    )
+    assert r.status_code == 200 and "جابه‌جایی تصویر در این موقعیت امکان‌پذیر نیست." in r.text
+    r = client.post(
+        f"/seller/products/{product_id}/images/{image_ids[2]}/move",
+        data={"direction": "down", "csrf": token}, headers=headers(),
+    )
+    assert r.status_code == 200 and "جابه‌جایی تصویر در این موقعیت امکان‌پذیر نیست." in r.text
+    assert client.post(
+        f"/seller/products/{product_id}/images/{image_ids[1]}/move",
+        data={"direction": "left", "csrf": token}, headers=headers(),
+    ).status_code == 400
+
+    r = client.post(
+        f"/seller/products/{product_id}/images/{image_ids[1]}/replace",
+        data={"csrf": token},
+        files={"image": ("replacement.png", png_bytes((110, 110)), "image/png")},
+        headers=headers(), follow_redirects=False,
+    )
+    assert r.status_code == 303
+    assert r.headers["location"] == f"/seller/products/{product_id}/edit?ok=image_replaced"
+    replaced_page = client.get(r.headers["location"])
+    assert "تصویر محصول جایگزین شد." in replaced_page.text
+    old_middle_key = image_keys[1]
+    with SessionLocal() as db:
+        ordered = sorted(
+            db.scalars(select(ProductImage).where(ProductImage.product_id == product_id)).all(),
+            key=lambda img: (img.sort_order, img.id),
+        )
+        assert [img.id for img in ordered] == image_ids
+        assert [img.sort_order for img in ordered] == [0, 1, 2]
+        new_key = ordered[1].storage_key
+        assert new_key != old_middle_key
+        assert ordered[1].mime_type == "image/webp" and ordered[1].size_bytes > 0
+        image_keys = [img.storage_key for img in ordered]
+    assert (MEDIA / new_key).is_file()
+    assert not (MEDIA / old_middle_key).exists()
+    assert set(path.name for path in MEDIA.glob("*.webp")) == set(image_keys)
+    assert client.get(f"/media/{old_middle_key}").status_code == 404
+    assert client.get(f"/media/{new_key}").status_code == 200
+
+    files_before = {path.name for path in MEDIA.glob("*.webp")}
+    r = client.post(
+        f"/seller/products/{product_id}/images/{image_ids[1]}/replace",
+        data={"csrf": token},
+        files={"image": ("bad.png", b"not an image", "image/png")},
+        headers=headers(),
+    )
+    assert r.status_code == 200 and "فایل تصویر معتبر نیست" in r.text
+    r = client.post(
+        f"/seller/products/{product_id}/images/{image_ids[1]}/replace",
+        data={"csrf": token}, headers=headers(),
+    )
+    assert r.status_code == 200 and "فایل تصویر معتبر نیست." in r.text
+    assert {path.name for path in MEDIA.glob("*.webp")} == files_before
+    with SessionLocal() as db:
+        ordered = sorted(
+            db.scalars(select(ProductImage).where(ProductImage.product_id == product_id)).all(),
+            key=lambda img: (img.sort_order, img.id),
+        )
+        assert [img.storage_key for img in ordered] == image_keys
+
+    with client.__class__(client.app, base_url=ORIGIN) as other:
+        assert signup(other, handle="imgother", store="Other Image Store").status_code == 303
+        assert onboard(other, slug="other-image-store", name="Other Image Store").status_code == 303
+        other_token = csrf_from(other.get("/seller/products").text)
+        assert other.post(
+            f"/seller/products/{product_id}/images/{image_ids[0]}/move",
+            data={"direction": "down", "csrf": other_token}, headers=headers(),
+        ).status_code == 404
+        assert other.post(
+            f"/seller/products/{product_id}/images/{image_ids[0]}/remove",
+            data={"csrf": other_token}, headers=headers(),
+        ).status_code == 404
+        assert other.post(
+            f"/seller/products/{product_id}/images/{image_ids[0]}/replace",
+            data={"csrf": other_token},
+            files={"image": ("hijack.png", png_bytes(), "image/png")},
+            headers=headers(),
+        ).status_code == 404
+        assert other.get(f"/seller/products/{product_id}/edit").status_code == 404
+    assert {path.name for path in MEDIA.glob("*.webp")} == files_before
+
+    assert create_product(client, title="Second Gallery", sku="GAL-2").status_code == 303
+    with SessionLocal() as db:
+        second_product_id = db.scalar(select(Product.id).where(Product.sku == "GAL-2"))
+        second_image = db.scalar(
+            select(ProductImage).where(ProductImage.product_id == second_product_id)
+        )
+        assert second_image is not None
+        foreign_image_id = second_image.id
+        second_image_key = second_image.storage_key
+    files_before = {path.name for path in MEDIA.glob("*.webp")}
+    assert client.post(
+        f"/seller/products/{product_id}/images/{foreign_image_id}/move",
+        data={"direction": "up", "csrf": token}, headers=headers(),
+    ).status_code == 404
+    assert client.post(
+        f"/seller/products/{product_id}/images/{foreign_image_id}/remove",
+        data={"csrf": token}, headers=headers(),
+    ).status_code == 404
+    assert client.post(
+        f"/seller/products/{product_id}/images/{foreign_image_id}/replace",
+        data={"csrf": token},
+        files={"image": ("wrong.png", png_bytes(), "image/png")},
+        headers=headers(),
+    ).status_code == 404
+    assert {path.name for path in MEDIA.glob("*.webp")} == files_before
+    with SessionLocal() as db:
+        assert db.get(ProductImage, foreign_image_id) is not None
+
+    removed_key = image_keys[1]
+    r = client.post(
+        f"/seller/products/{product_id}/images/{image_ids[1]}/remove",
+        data={"csrf": token}, headers=headers(), follow_redirects=False,
+    )
+    assert r.status_code == 303
+    assert r.headers["location"] == f"/seller/products/{product_id}/edit?ok=image_removed"
+    removed_page = client.get(r.headers["location"])
+    assert "تصویر محصول حذف شد." in removed_page.text
+    with SessionLocal() as db:
+        assert db.get(ProductImage, image_ids[1]) is None
+        ordered = sorted(
+            db.scalars(select(ProductImage).where(ProductImage.product_id == product_id)).all(),
+            key=lambda img: (img.sort_order, img.id),
+        )
+        assert [img.id for img in ordered] == [image_ids[0], image_ids[2]]
+        assert [img.storage_key for img in ordered] == [image_keys[0], image_keys[2]]
+        assert [img.sort_order for img in ordered] == [0, 1]
+    assert not (MEDIA / removed_key).exists()
+    assert (MEDIA / image_keys[0]).is_file() and (MEDIA / image_keys[2]).is_file()
+    assert client.get(f"/media/{removed_key}").status_code == 404
+    assert {path.name for path in MEDIA.glob("*.webp")} == {
+        image_keys[0], image_keys[2], second_image_key
+    }
+
+    r = client.post(
+        f"/seller/products/{product_id}/images/{image_ids[0]}/remove",
+        data={"csrf": token}, headers=headers(), follow_redirects=False,
+    )
+    assert r.status_code == 303
+    remaining_id, remaining_key = image_ids[2], image_keys[2]
+    assert not (MEDIA / image_keys[0]).exists()
+    r = client.post(
+        f"/seller/products/{product_id}/images/{remaining_id}/remove",
+        data={"csrf": token}, headers=headers(),
+    )
+    assert r.status_code == 200 and "حداقل یک تصویر برای محصول لازم است." in r.text
+    with SessionLocal() as db:
+        remaining = db.scalars(
+            select(ProductImage).where(ProductImage.product_id == product_id)
+        ).all()
+        assert [(img.id, img.storage_key, img.sort_order) for img in remaining] == [
+            (remaining_id, remaining_key, 0)
+        ]
+    assert (MEDIA / remaining_key).is_file()
+    assert {path.name for path in MEDIA.glob("*.webp")} == {remaining_key, second_image_key}
+
+
+def test_product_lifecycle_draft_publish_unpublish_archive_restore_visibility_and_limits(client):
+    assert signup(client, handle="lifecycle", store="Lifecycle Store").status_code == 303
+    assert onboard(client, slug="lifecycle-store", name="Lifecycle Store").status_code == 303
+    r = create_product(
+        client, title="Lifecycle Product", sku="LIFE-1", status="draft", count=2,
+    )
+    assert r.status_code == 303
+    assert r.headers["location"] == "/seller/products?ok=product_draft"
+    with SessionLocal() as db:
+        product = db.scalar(select(Product).where(Product.sku == "LIFE-1"))
+        store = db.scalar(select(Store).where(Store.slug == "lifecycle-store"))
+        assert product is not None and store is not None
+        product_id, store_id = product.id, store.id
+        images = sorted(product.images, key=lambda img: (img.sort_order, img.id))
+        image_keys = [img.storage_key for img in images]
+        image_ids = [img.id for img in images]
+        assert product.status == "draft" and product.is_active is True
+        assert [img.sort_order for img in images] == [0, 1]
+    assert all((MEDIA / key).is_file() for key in image_keys)
+
+    draft_notice = client.get(r.headers["location"])
+    assert draft_notice.status_code == 200
+    assert "به‌عنوان پیش‌نویس ذخیره شد" in draft_notice.text
+    active_list = client.get("/seller/products")
+    assert active_list.status_code == 200
+    assert "Lifecycle Product" in active_list.text and "پیش‌نویس" in active_list.text
+    assert f"/seller/products/{product_id}/publish" in active_list.text
+    archived_list = client.get("/seller/products?view=archived")
+    assert archived_list.status_code == 200 and "Lifecycle Product" not in archived_list.text
+    assert "هنوز محصولی در آرشیو نیست." in archived_list.text
+    dashboard = client.get("/seller/dashboard")
+    assert dashboard.status_code == 200
+    assert '1 <span class="stat-divider">/</span> ۱۰' in dashboard.text
+    edit_page = client.get(f"/seller/products/{product_id}/edit")
+    assert edit_page.status_code == 200
+    assert "وضعیت: پیش‌نویس" in edit_page.text
+    assert f"/seller/products/{product_id}/publish" in edit_page.text
+    token = csrf_from(edit_page.text)
+    preview = client.get("/seller/store/preview")
+    assert preview.status_code == 200
+    assert "Lifecycle Product" in preview.text and "پیش‌نویس" in preview.text
+    preview_product = client.get(f"/seller/store/preview/p/{product_id}")
+    assert preview_product.status_code == 200
+    assert "پیش‌نمایش خصوصی محصول" in preview_product.text
+    assert "Lifecycle Product" in preview_product.text and "پیش‌نویس" in preview_product.text
+    assert f'action="/lifecycle-store/p/{product_id}/inquire"' not in preview_product.text
+    owner_media = client.get(f"/media/{image_keys[0]}")
+    assert owner_media.status_code == 200
+    assert owner_media.headers["cache-control"] == "no-store"
+
+    with client.__class__(client.app, base_url=ORIGIN) as anon:
+        assert anon.get("/lifecycle-store").status_code == 200
+        assert "Lifecycle Product" not in anon.get("/lifecycle-store").text
+        assert anon.get(f"/lifecycle-store/p/{product_id}").status_code == 404
+        assert "Lifecycle Product" not in anon.get("/catalog").text
+        assert "Lifecycle Product" not in anon.get("/").text
+        assert anon.get(f"/media/{image_keys[0]}").status_code == 404
+        anon_token = csrf_from(anon.get("/login").text)
+        assert anon.post(
+            f"/lifecycle-store/p/{product_id}/inquire",
+            data={
+                "name": "Hidden Customer", "instagram": "@hidden", "phone": "09120000000",
+                "message": "Can I ask?", "csrf": anon_token, "website": "",
+            },
+            headers=headers(), follow_redirects=False,
+        ).status_code == 404
+    with SessionLocal() as db:
+        assert db.scalar(select(func.count(Inquiry.id))) == 0
+
+    assert client.post(
+        f"/seller/products/{product_id}/unpublish",
+        data={"csrf": token}, headers=headers(),
+    ).status_code == 409
+    assert client.post(
+        f"/seller/products/{product_id}/restore",
+        data={"csrf": token}, headers=headers(),
+    ).status_code == 409
+    assert client.post(
+        f"/seller/products/{product_id}/publish",
+        data={"csrf": "bad"}, headers=headers(),
+    ).status_code == 403
+
+    r = client.post(
+        f"/seller/products/{product_id}/publish",
+        data={"csrf": token}, headers=headers(), follow_redirects=False,
+    )
+    assert r.status_code == 303
+    assert r.headers["location"] == "/seller/products?ok=product_published"
+    assert "محصول منتشر شد" in client.get(r.headers["location"]).text
+    with SessionLocal() as db:
+        published = db.get(Product, product_id)
+        assert published is not None and published.status == "published"
+        assert published.is_active is True
+    assert client.post(
+        f"/seller/products/{product_id}/publish",
+        data={"csrf": token}, headers=headers(),
+    ).status_code == 409
+
+    with client.__class__(client.app, base_url=ORIGIN) as anon:
+        assert "Lifecycle Product" in anon.get("/lifecycle-store").text
+        detail = anon.get(f"/lifecycle-store/p/{product_id}")
+        assert detail.status_code == 200 and "Lifecycle Product" in detail.text
+        assert "Lifecycle Product" in anon.get("/catalog").text
+        assert "Lifecycle Product" in anon.get("/").text
+        media = anon.get(f"/media/{image_keys[0]}")
+        assert media.status_code == 200
+        assert media.headers["cache-control"] == "private, max-age=3600"
+        anon_token = csrf_from(detail.text)
+        r = anon.post(
+            f"/lifecycle-store/p/{product_id}/inquire",
+            data={
+                "name": "Real Customer", "instagram": "@realcustomer", "phone": "09120000000",
+                "message": "Is it available?", "csrf": anon_token, "website": "",
+            },
+            headers=headers(), follow_redirects=False,
+        )
+        assert r.status_code == 303
+        assert r.headers["location"] == f"/lifecycle-store/p/{product_id}?sent=1"
+    with SessionLocal() as db:
+        inquiry = db.scalar(select(Inquiry))
+        assert inquiry is not None and inquiry.product_id == product_id
+        assert inquiry.message == "Is it available?"
+
+    r = client.post(
+        f"/seller/products/{product_id}/unpublish",
+        data={"csrf": token}, headers=headers(), follow_redirects=False,
+    )
+    assert r.status_code == 303
+    assert r.headers["location"] == "/seller/products?ok=product_unpublished"
+    assert "انتشار محصول متوقف شد" in client.get(r.headers["location"]).text
+    with SessionLocal() as db:
+        unpublished = db.get(Product, product_id)
+        assert unpublished is not None and unpublished.status == "unpublished"
+    with client.__class__(client.app, base_url=ORIGIN) as anon:
+        assert anon.get(f"/lifecycle-store/p/{product_id}").status_code == 404
+        assert "Lifecycle Product" not in anon.get("/lifecycle-store").text
+        assert "Lifecycle Product" not in anon.get("/catalog").text
+        assert "Lifecycle Product" not in anon.get("/").text
+        assert anon.get(f"/media/{image_keys[0]}").status_code == 404
+        anon_token = csrf_from(anon.get("/login").text)
+        assert anon.post(
+            f"/lifecycle-store/p/{product_id}/inquire",
+            data={
+                "name": "Blocked Customer", "instagram": "@blocked", "phone": "09120000001",
+                "message": "Blocked", "csrf": anon_token, "website": "",
+            },
+            headers=headers(), follow_redirects=False,
+        ).status_code == 404
+    with SessionLocal() as db:
+        assert db.scalar(select(func.count(Inquiry.id))) == 1
+    unpublished_list = client.get("/seller/products")
+    assert "Lifecycle Product" in unpublished_list.text
+    assert "منتشرنشده" in unpublished_list.text
+    preview_unpublished = client.get(f"/seller/store/preview/p/{product_id}")
+    assert preview_unpublished.status_code == 200
+    assert "Lifecycle Product" in preview_unpublished.text
+    assert "منتشرنشده" in preview_unpublished.text
+    edit_unpublished = client.get(f"/seller/products/{product_id}/edit")
+    assert "منتشرنشده" in edit_unpublished.text
+    assert f"/seller/products/{product_id}/publish" in edit_unpublished.text
+    token = csrf_from(edit_unpublished.text)
+
+    r = client.post(
+        f"/seller/products/{product_id}/publish",
+        data={"csrf": token}, headers=headers(), follow_redirects=False,
+    )
+    assert r.status_code == 303
+    assert r.headers["location"] == "/seller/products?ok=product_published"
+    assert client.get(f"/lifecycle-store/p/{product_id}").status_code == 200
+
+    r = client.post(
+        f"/seller/products/{product_id}/archive",
+        data={"csrf": token}, headers=headers(), follow_redirects=False,
+    )
+    assert r.status_code == 303
+    assert r.headers["location"] == "/seller/products?ok=product_archived"
+    assert "محصول آرشیو شد" in client.get(r.headers["location"]).text
+    with SessionLocal() as db:
+        archived = db.scalar(
+            select(Product).options(joinedload(Product.images)).where(Product.id == product_id)
+        )
+        assert archived is not None
+        assert archived.status == "archived" and archived.is_active is True
+        assert len(archived.images) == 2
+    assert all((MEDIA / key).is_file() for key in image_keys)
+    active_list = client.get("/seller/products")
+    assert "Lifecycle Product" not in active_list.text
+    archived_list = client.get("/seller/products?view=archived")
+    assert archived_list.status_code == 200
+    assert "Lifecycle Product" in archived_list.text and "آرشیوشده" in archived_list.text
+    assert f"/seller/products/{product_id}/restore" in archived_list.text
+    archived_dashboard = client.get("/seller/dashboard")
+    assert archived_dashboard.status_code == 200
+    assert '0 <span class="stat-divider">/</span> ۱۰' in archived_dashboard.text
+    assert "Lifecycle Product" not in client.get("/seller/store/preview").text
+    assert client.get(f"/seller/store/preview/p/{product_id}").status_code == 404
+    assert client.get(f"/seller/products/{product_id}/edit").status_code == 404
+    assert client.post(
+        f"/seller/products/{product_id}/images/{image_ids[0]}/remove",
+        data={"csrf": token}, headers=headers(),
+    ).status_code == 404
+    for action in ("publish", "unpublish", "archive"):
+        assert client.post(
+            f"/seller/products/{product_id}/{action}",
+            data={"csrf": token}, headers=headers(),
+        ).status_code == 409
+    with client.__class__(client.app, base_url=ORIGIN) as anon:
+        assert anon.get(f"/lifecycle-store/p/{product_id}").status_code == 404
+        assert "Lifecycle Product" not in anon.get("/lifecycle-store").text
+        assert "Lifecycle Product" not in anon.get("/catalog").text
+        assert "Lifecycle Product" not in anon.get("/").text
+        assert anon.get(f"/media/{image_keys[0]}").status_code == 404
+    owner_archived_media = client.get(f"/media/{image_keys[0]}")
+    assert owner_archived_media.status_code == 200
+    assert owner_archived_media.headers["cache-control"] == "no-store"
+
+    r = client.post(
+        f"/seller/products/{product_id}/restore",
+        data={"csrf": token}, headers=headers(), follow_redirects=False,
+    )
+    assert r.status_code == 303
+    assert r.headers["location"] == "/seller/products?ok=product_restored"
+    assert "بازگردانده شد" in client.get(r.headers["location"]).text
+    with SessionLocal() as db:
+        restored = db.get(Product, product_id)
+        assert restored is not None and restored.status == "draft"
+        assert restored.is_active is True
+        assert db.scalar(
+            select(func.count(ProductImage.id)).where(ProductImage.product_id == product_id)
+        ) == 2
+    assert "Lifecycle Product" in client.get("/seller/products").text
+    assert "Lifecycle Product" not in client.get("/seller/products?view=archived").text
+    assert client.get(f"/lifecycle-store/p/{product_id}").status_code == 404
+    assert client.get(f"/seller/store/preview/p/{product_id}").status_code == 200
+    assert client.post(
+        f"/seller/products/{product_id}/restore",
+        data={"csrf": token}, headers=headers(),
+    ).status_code == 409
+
+    with SessionLocal() as db:
+        cat = db.scalar(select(Category.id).order_by(Category.id))
+        for n in range(9):
+            seed = Product(
+                store_id=store_id, category_id=cat, title=f"Seed Draft {n}",
+                description="seed", price_toman=10000, sku=f"SEED-{n}",
+                is_available=True, is_active=True, status="draft",
+            )
+            db.add(seed)
+            db.flush()
+            db.add(ProductImage(
+                product_id=seed.id, storage_key=f"{n + 1:048x}.webp",
+                mime_type="image/webp", size_bytes=1, sort_order=0,
+            ))
+        db.commit()
+        active_count = db.scalar(
+            select(func.count(Product.id)).where(
+                Product.store_id == store_id, Product.is_active == True,
+                Product.status != "archived",
+            )
+        )
+        assert active_count == 10
+
+    r = client.post(
+        f"/seller/products/{product_id}/archive",
+        data={"csrf": token}, headers=headers(), follow_redirects=False,
+    )
+    assert r.status_code == 303
+    assert create_product(
+        client, title="Quota Product", sku="QUOTA-1", status="draft",
+    ).status_code == 303
+    assert client.post(
+        f"/seller/products/{product_id}/restore",
+        data={"csrf": token}, headers=headers(),
+    ).status_code == 409
+    with SessionLocal() as db:
+        archived_product = db.get(Product, product_id)
+        assert archived_product is not None and archived_product.status == "archived"
+        quota_product_id = db.scalar(select(Product.id).where(Product.sku == "QUOTA-1"))
+        assert quota_product_id is not None
+    r = client.post(
+        f"/seller/products/{quota_product_id}/archive",
+        data={"csrf": token}, headers=headers(), follow_redirects=False,
+    )
+    assert r.status_code == 303
+    r = client.post(
+        f"/seller/products/{product_id}/restore",
+        data={"csrf": token}, headers=headers(), follow_redirects=False,
+    )
+    assert r.status_code == 303
+    with SessionLocal() as db:
+        restored = db.get(Product, product_id)
+        assert restored is not None and restored.status == "draft"
+    media_before_limit = {path.name for path in MEDIA.glob("*.webp")}
+    r = create_product(client, title="Over Limit", sku="OVER-1", status="draft")
+    assert r.status_code == 200
+    assert "در پلن رایگان حداکثر ۱۰ محصول فعال دارید." in r.text
+    assert {path.name for path in MEDIA.glob("*.webp")} == media_before_limit
+    with SessionLocal() as db:
+        assert db.scalar(select(Product).where(Product.sku == "OVER-1")) is None
+        assert db.scalar(select(func.count(Product.id))) == 11
+
+    make_admin("lifecycleadmin@example.com")
+    admin = login_as(client.app, "lifecycleadmin@example.com", "AdminPassword123!")
+    try:
+        detail = admin.get(f"/admin/stores/{store_id}")
+        assert detail.status_code == 200
+        assert "10 فعال از 11" in detail.text
+        assert "آرشیوشده" in detail.text
+        overview = admin.get("/admin")
+        assert overview.status_code == 200
+        assert re.search(
+            r'محصولات فعال</span>\s*<b class="kpi-value">10</b>', overview.text
+        )
+    finally:
+        admin.__exit__(None, None, None)
+
+
 def test_new_seller_routes_role_and_auth_boundaries(client):
     make_admin("newroutesadmin@example.com")
     admin = login_as(client.app, "newroutesadmin@example.com", "AdminPassword123!")
@@ -1889,6 +2459,16 @@ def test_new_seller_routes_role_and_auth_boundaries(client):
             ),
             ("/seller/store/contact", {"phone": "09120000000", "csrf": admin_token}),
             ("/seller/store/publish", {"action": "publish", "csrf": admin_token}),
+            ("/seller/products/1/publish", {"csrf": admin_token}),
+            ("/seller/products/1/unpublish", {"csrf": admin_token}),
+            ("/seller/products/1/archive", {"csrf": admin_token}),
+            ("/seller/products/1/restore", {"csrf": admin_token}),
+            (
+                "/seller/products/1/images/1/replace",
+                {"csrf": admin_token},
+            ),
+            ("/seller/products/1/images/1/remove", {"csrf": admin_token}),
+            ("/seller/products/1/images/1/move", {"direction": "up", "csrf": admin_token}),
             (
                 "/seller/account/profile",
                 {

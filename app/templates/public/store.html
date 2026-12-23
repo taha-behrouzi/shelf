@@ -66,7 +66,7 @@
   </div>
   <div class="grid">
     {% for p in products %}
-      {{ product_card(p, store_slug=store.slug, preview=is_preview) }}
+      {{ product_card(p, store_slug=store.slug, preview=is_preview, status_label=(product_status_labels.get(p.status, p.status) if is_preview else ''), status_class=(product_status_classes.get(p.status, 'badge-hidden') if is_preview else '')) }}
     {% else %}
       <div class="empty-state">
         {{ icon('package') }}
