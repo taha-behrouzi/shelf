@@ -16,7 +16,7 @@ from app.models import Category
 
 TEST_TABLES = (
     "audit_logs, auth_sessions, rate_limit_buckets, inquiries, "
-    "product_images, products, subscriptions, stores, users"
+    "product_images, products, subscription_requests, subscriptions, stores, users"
 )
 
 

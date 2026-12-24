@@ -13,6 +13,7 @@
       <a class="btn" href="/seller/products/new">{{ icon('plus') }}<span>افزودن محصول</span></a>
       <a class="btn ghost" href="/seller/products">{{ icon('package') }}<span>مدیریت محصولات</span></a>
       <a class="btn ghost" href="/seller/inquiries">{{ icon('inbox') }}<span>درخواست‌ها</span></a>
+      <a class="btn ghost" href="/seller/subscription">{{ icon('spark') }}<span>اشتراک فروشگاه</span></a>
       <a class="btn ghost" href="/seller/store/settings">{{ icon('store') }}<span>تنظیمات فروشگاه</span></a>
       <a class="btn ghost" href="/seller/account">{{ icon('user') }}<span>حساب کاربری</span></a>
       <a class="btn ghost" href="/seller/store/preview" target="_blank" rel="noopener">{{ icon('eye') }}<span>پیش‌نمایش خصوصی</span></a>
@@ -25,12 +26,12 @@
   <div class="stats">
     <div class="stat">
       <small>پلن فعلی</small>
-      <b>{{ 'حرفه‌ای' if sub.plan=='pro' else 'رایگان' }}</b>
-      <span class="stat-tag">{{ icon('spark') }} {{ 'امکانات نامحدود' if sub.plan=='pro' else 'تا ۱۰ محصول فعال' }}</span>
+      <b>{{ 'حرفه‌ای' if is_pro else 'رایگان' }}</b>
+      <span class="stat-tag">{{ icon('spark') }} {{ 'محصولات فعال نامحدود' if is_pro else 'تا ۱۰ محصول فعال' }}</span>
     </div>
     <div class="stat">
       <small>محصول فعال</small>
-      <b>{{ products|length }} <span class="stat-divider">/</span> {{ 'نامحدود' if sub.plan=='pro' else '۱۰' }}</b>
+      <b>{{ products|length }} <span class="stat-divider">/</span> {{ 'نامحدود' if is_pro else '۱۰' }}</b>
     </div>
     <div class="stat">
       <small>درخواست‌های اخیر</small>

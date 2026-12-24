@@ -125,7 +125,39 @@ class Subscription(Base):
     status: Mapped[str] = mapped_column(String(16), default="active")
     starts_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
     ends_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
-    product_limit: Mapped[int | None] = mapped_column(Integer, default=10)
+    product_limit: Mapped[int | None] = mapped_column(Integer, nullable=True)
+
+
+class SubscriptionRequest(Base):
+    __tablename__ = "subscription_requests"
+    __table_args__ = (
+        CheckConstraint("plan = 'pro'", name="ck_subscription_requests_plan"),
+        CheckConstraint("kind IN ('upgrade','renewal')", name="ck_subscription_requests_kind"),
+        CheckConstraint(
+            "status IN ('pending','approved','rejected','cancelled')",
+            name="ck_subscription_requests_status",
+        ),
+        CheckConstraint(
+            "admin_note IS NULL OR length(admin_note) <= 1000",
+            name="ck_subscription_requests_note_len",
+        ),
+        Index(
+            "uq_subscription_requests_pending_store", "store_id", unique=True,
+            postgresql_where=text("status = 'pending'"),
+        ),
+        Index("ix_subscription_requests_status_created", "status", "created_at"),
+    )
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
+    store_id: Mapped[int] = mapped_column(ForeignKey("stores.id"), index=True)
+    plan: Mapped[str] = mapped_column(String(16), default="pro")
+    kind: Mapped[str] = mapped_column(String(16), default="upgrade")
+    status: Mapped[str] = mapped_column(String(16), default="pending")
+    admin_note: Mapped[str | None] = mapped_column(Text, nullable=True)
+    reviewed_by_user_id: Mapped[int | None] = mapped_column(ForeignKey("users.id"), nullable=True)
+    reviewed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
+    store: Mapped[Store] = relationship()
+    reviewed_by: Mapped[User | None] = relationship()
 
 
 class AuthSession(Base):

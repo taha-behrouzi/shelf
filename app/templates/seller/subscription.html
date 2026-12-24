@@ -1,0 +1,190 @@
+{% extends 'base.html' %}
+{% from '_icons.html' import icon %}
+{% block title %}اشتراک فروشگاه | شلف{% endblock %}
+{% block content %}
+{% set status_label = 'فعال' if is_pro else ('در انتظار بررسی' if pending_request else ('منقضی' if expired_pro else 'فعال')) %}
+{% set status_class = 'badge-active' if is_pro else ('badge-warning' if pending_request else ('badge-disabled' if expired_pro else 'badge-active')) %}
+{% set display_sub = last_pro_sub if expired_pro and last_pro_sub else sub %}
+<section class="section seller-subscription-section">
+  <div class="form-header subscription-header">
+    <a class="back-link" href="/seller/dashboard">{{ icon('arrow-right') }}<span>بازگشت به پنل</span></a>
+    <span class="eyebrow">{{ icon('spark') }} پنل فروشنده</span>
+    <h1>اشتراک فروشگاه</h1>
+    <p class="page-lead">وضعیت پلن، محدودیت محصولات و درخواست‌های اشتراک فروشگاه {{ store.name }} را از این‌جا پیگیری کنید.</p>
+  </div>
+
+  <div class="stats subscription-stats">
+    <div class="stat">
+      <small>پلن فعلی</small>
+      <b>{{ 'حرفه‌ای' if is_pro else 'رایگان' }}</b>
+      <span class="stat-tag"><span class="badge {{ status_class }}">{{ status_label }}</span></span>
+    </div>
+    <div class="stat">
+      <small>شروع و پایان دوره</small>
+      <b class="subscription-date-value" dir="ltr">
+        {% if display_sub and display_sub.starts_at %}{{ display_sub.starts_at.strftime('%Y-%m-%d') }}{% else %}—{% endif %}
+        {% if is_pro and display_sub and not display_sub.ends_at %}
+        <span class="subscription-date-sep">·</span> نامحدود
+        {% elif display_sub and display_sub.ends_at %}
+        <span class="subscription-date-sep">←</span> {{ display_sub.ends_at.strftime('%Y-%m-%d') }}
+        {% endif %}
+      </b>
+      <span class="stat-tag">
+        {% if is_pro and remaining_days is not none %}
+          {{ remaining_days }} روز باقی‌مانده
+        {% elif is_pro %}
+          اشتراک حرفه‌ای بدون تاریخ پایان
+        {% elif expired_pro and display_sub and display_sub.ends_at %}
+          پایان اشتراک حرفه‌ای: <bdi dir="ltr">{{ display_sub.ends_at.strftime('%Y-%m-%d') }}</bdi>
+        {% else %}
+          پلن رایگان بدون تاریخ پایان
+        {% endif %}
+      </span>
+    </div>
+    <div class="stat">
+      <small>محصولات فعال</small>
+      <b>{{ usage }} <span class="stat-divider">/</span> {{ 'نامحدود' if is_pro else '۱۰' }}</b>
+      <span class="stat-tag">{{ 'سقف محصولات فعال نامحدود است' if is_pro else 'سقف پلن رایگان ۱۰ محصول فعال است' }}</span>
+      {% if not is_pro %}
+      <progress class="meter subscription-meter" max="{{ free_product_limit }}" value="{{ usage if usage < free_product_limit else free_product_limit }}">{{ usage }} از {{ free_product_limit }}</progress>
+      {% endif %}
+    </div>
+  </div>
+
+  {% if expired_pro %}
+  <div class="subscription-callout subscription-callout-warning">
+    {{ icon('alert') }}
+    <div>
+      <b>اشتراک حرفه‌ای منقضی شده است</b>
+      <p>
+        {% if last_pro_sub and last_pro_sub.ends_at %}
+        اشتراک حرفه‌ای این فروشگاه در تاریخ <bdi dir="ltr">{{ last_pro_sub.ends_at.strftime('%Y-%m-%d %H:%M') }}</bdi> به پایان رسیده است.
+        {% else %}
+        اشتراک حرفه‌ای این فروشگاه به پایان رسیده است.
+        {% endif %}
+        فروشگاه به محدودیت‌های پلن رایگان بازگشته است، اما محصولات و اطلاعات شما حذف نشده‌اند. برای فعال‌سازی دوباره، درخواست تمدید حرفه‌ای ثبت کنید.
+      </p>
+    </div>
+  </div>
+  {% endif %}
+
+  {% if pending_request %}
+  <div class="subscription-callout subscription-callout-pending">
+    {{ icon('clock') }}
+    <div>
+      <b>درخواست اشتراک در انتظار بررسی مدیریت است</b>
+      <p>
+        درخواست {{ subscription_request_kind_labels.get(pending_request.kind, pending_request.kind) }} شما در تاریخ
+        <bdi dir="ltr">{{ pending_request.created_at.strftime('%Y-%m-%d %H:%M') }}</bdi> ثبت شده است.
+        پس از هماهنگی پرداخت دستی، مدیریت درخواست را تأیید یا رد می‌کند. تا زمان تأیید، پلن و محدودیت‌های فعلی بدون تغییر باقی می‌مانند.
+      </p>
+      <form class="subscription-inline-form" method="post" action="/seller/subscription/requests/{{ pending_request.id }}/cancel">
+        <input type="hidden" name="csrf" value="{{ csrf }}">
+        <button class="btn ghost small" type="submit">{{ icon('trash') }}<span>لغو درخواست در انتظار</span></button>
+      </form>
+    </div>
+  </div>
+  {% endif %}
+
+  <div class="subscription-section-head">
+    <div>
+      <span class="eyebrow">{{ icon('spark') }} پلن‌های در دسترس</span>
+      <h2>انتخاب پلن</h2>
+    </div>
+  </div>
+
+  <div class="plan-grid">
+    <article class="plan-card">
+      <div class="plan-card-head">
+        <div>
+          <span class="plan-tier">FREE</span>
+          <h3>پلن رایگان</h3>
+        </div>
+        {% if not is_pro and not pending_request and not expired_pro %}
+        <span class="badge badge-active">پلن فعلی</span>
+        {% elif not is_pro %}
+        <span class="badge badge-free">پلن پایه</span>
+        {% endif %}
+      </div>
+      <p class="plan-price">بدون هزینه</p>
+      <ul class="plan-features">
+        <li>{{ icon('check') }}<span>حداکثر ۱۰ محصول فعال</span></li>
+        <li>{{ icon('check') }}<span>ویترین عمومی و دریافت درخواست مشتری</span></li>
+        <li>{{ icon('check') }}<span>بدون تاریخ انقضا</span></li>
+      </ul>
+      {% if is_pro or expired_pro %}
+      <p class="plan-card-note">در صورت پایان یا تغییر پلن حرفه‌ای، محصولات شما حفظ می‌شوند و فروشگاه با محدودیت ۱۰ محصول فعال ادامه می‌دهد.</p>
+      {% endif %}
+    </article>
+
+    <article class="plan-card plan-card-pro">
+      <div class="plan-card-head">
+        <div>
+          <span class="plan-tier">PRO</span>
+          <h3>پلن حرفه‌ای</h3>
+        </div>
+        {% if is_pro %}
+        <span class="badge badge-active">پلن فعلی</span>
+        {% elif pending_request %}
+        <span class="badge badge-warning">در انتظار بررسی</span>
+        {% endif %}
+      </div>
+      <p class="plan-price">هماهنگی پرداخت به‌صورت دستی توسط مدیریت</p>
+      <ul class="plan-features">
+        <li>{{ icon('check') }}<span>تعداد نامحدود محصول فعال</span></li>
+        <li>{{ icon('check') }}<span>دسترسی کامل به امکانات ویترین فروشگاه</span></li>
+        <li>{{ icon('check') }}<span>دوره پیش‌فرض ۳۰ روز؛ تمدید از تاریخ پایان اشتراک فعال</span></li>
+      </ul>
+      {% if pending_request %}
+      <p class="plan-card-note">برای این فروشگاه یک درخواست در انتظار بررسی وجود دارد. پس از تعیین نتیجه توسط مدیریت، وضعیت این بخش به‌روزرسانی می‌شود.</p>
+      {% else %}
+      <form class="plan-request-form" method="post" action="/seller/subscription/request">
+        <input type="hidden" name="csrf" value="{{ csrf }}">
+        <button class="btn" type="submit">{{ icon('spark') }}<span>{{ 'درخواست تمدید حرفه‌ای' if is_pro or expired_pro else 'درخواست ارتقا به حرفه‌ای' }}</span></button>
+      </form>
+      <p class="plan-card-note">با ثبت درخواست، پلن حرفه‌ای به‌صورت خودکار فعال نمی‌شود؛ فعال‌سازی یا تمدید فقط پس از هماهنگی پرداخت و تأیید مدیریت انجام می‌شود.</p>
+      {% endif %}
+    </article>
+  </div>
+
+  <section class="panel subscription-history">
+    <div class="panel-head">
+      <h2>{{ icon('clock') }} تاریخچه درخواست‌های اشتراک</h2>
+      <span class="eyebrow">{{ requests|length }} درخواست</span>
+    </div>
+    {% if requests %}
+    <div class="admin-table-wrap">
+      <table class="admin-table">
+        <thead>
+          <tr>
+            <th>تاریخ ثبت</th>
+            <th>نوع درخواست</th>
+            <th>پلن درخواستی</th>
+            <th>وضعیت</th>
+            <th>تاریخ بررسی</th>
+          </tr>
+        </thead>
+        <tbody>
+          {% for r in requests %}
+          <tr>
+            <td><bdi dir="ltr">{{ r.created_at.strftime('%Y-%m-%d %H:%M') if r.created_at else '—' }}</bdi></td>
+            <td>{{ subscription_request_kind_labels.get(r.kind, r.kind) }}</td>
+            <td>{{ 'حرفه‌ای' if r.plan == 'pro' else 'رایگان' }}</td>
+            <td>
+              <span class="badge {{ subscription_request_status_classes.get(r.status, 'badge-hidden') }}">{{ subscription_request_status_labels.get(r.status, r.status) }}</span>
+            </td>
+            <td><bdi dir="ltr">{{ r.reviewed_at.strftime('%Y-%m-%d %H:%M') if r.reviewed_at else '—' }}</bdi></td>
+          </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+    {% else %}
+    <div class="empty-state subscription-empty">
+      {{ icon('clock') }}
+      <p>هنوز درخواست اشتراکی ثبت نکرده‌اید.</p>
+    </div>
+    {% endif %}
+  </section>
+</section>
+{% endblock %}

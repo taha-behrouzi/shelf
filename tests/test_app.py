@@ -3,7 +3,7 @@ import os
 import re
 import subprocess
 import sys
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from PIL import Image
@@ -18,7 +18,8 @@ from app.config import settings
 from app.db import SessionLocal
 from app.main import MAX_REQUEST_BYTES, MEDIA, active_subscription, canonical_origin, client_ip
 from app.models import (
-    AuditLog, AuthSession, Category, Inquiry, Product, ProductImage, Store, Subscription, User
+    AuditLog, AuthSession, Category, Inquiry, Product, ProductImage, RateLimitBucket,
+    Store, Subscription, SubscriptionRequest, User
 )
 from app.security import csrf_valid, hash_password, session_csrf_valid, valid_signed_csrf, verify_password
 
@@ -2501,5 +2502,932 @@ def test_new_seller_routes_role_and_auth_boundaries(client):
         ):
             r = client.get(path, follow_redirects=False)
             assert r.status_code == 303 and r.headers["location"] == "/login", path
+    finally:
+        admin.__exit__(None, None, None)
+
+
+def test_seller_subscription_requests_admin_approval_renewal_rejection_and_notes(client):
+    assert signup(client, handle="subseller1", store="Sub Store One").status_code == 303
+    assert onboard(client, slug="sub-store-one", name="Sub Store One").status_code == 303
+    dashboard = client.get("/seller/dashboard")
+    assert dashboard.status_code == 200 and "/seller/subscription" in dashboard.text
+    page = client.get("/seller/subscription")
+    assert page.status_code == 200
+    for text in (
+        "اشتراک فروشگاه", "پلن رایگان", '0 <span class="stat-divider">/</span> ۱۰',
+        "درخواست ارتقا به حرفه‌ای", "هنوز درخواست اشتراکی ثبت نکرده‌اید.",
+    ):
+        assert text in page.text, text
+    token = csrf_from(page.text)
+    with SessionLocal() as db:
+        seller1 = db.scalar(select(User).where(User.instagram_handle == "subseller1"))
+        store1 = db.scalar(select(Store).where(Store.slug == "sub-store-one"))
+        assert seller1 is not None and store1 is not None
+        seller1_id, store1_id = seller1.id, store1.id
+        initial_sub = db.scalar(select(Subscription).where(
+            Subscription.store_id == store1_id, Subscription.status == "active"
+        ))
+        assert initial_sub is not None and initial_sub.plan == "free"
+        initial_sub_id = initial_sub.id
+
+    assert client.post(
+        "/seller/subscription/request", data={"csrf": "bad"}, headers=headers()
+    ).status_code == 403
+    assert client.post(
+        "/seller/subscription/request", data={"csrf": token},
+        headers=headers("http://evil.example"),
+    ).status_code == 403
+    r = client.post(
+        "/seller/subscription/request", data={"csrf": token},
+        headers=headers(), follow_redirects=False,
+    )
+    assert r.status_code == 303 and r.headers["location"] == "/seller/subscription?ok=subscription_requested"
+    request_page = client.get(r.headers["location"])
+    assert request_page.status_code == 200
+    for text in (
+        "درخواست اشتراک ثبت شد", "در انتظار بررسی", "لغو درخواست در انتظار",
+        "ارتقا به حرفه‌ای",
+    ):
+        assert text in request_page.text, text
+    with SessionLocal() as db:
+        req1 = db.scalar(select(SubscriptionRequest).where(SubscriptionRequest.store_id == store1_id))
+        assert req1 is not None
+        req1_id = req1.id
+        assert req1.status == "pending" and req1.plan == "pro" and req1.kind == "upgrade"
+        assert req1.admin_note is None and req1.reviewed_at is None and req1.reviewed_by_user_id is None
+        initial_sub = db.get(Subscription, initial_sub_id)
+        assert initial_sub is not None and initial_sub.status == "active"
+        assert db.scalar(select(func.count(Subscription.id)).where(
+            Subscription.store_id == store1_id
+        )) == 1
+        audit = db.scalar(select(AuditLog).where(AuditLog.action == "subscription.requested"))
+        assert audit is not None and audit.actor_user_id == seller1_id
+        assert audit.entity_type == "subscription_request" and audit.entity_id == str(req1_id)
+    assert client.post(
+        "/seller/subscription/request", data={"csrf": token}, headers=headers()
+    ).status_code == 409
+    with SessionLocal() as db:
+        assert db.scalar(select(func.count(SubscriptionRequest.id)).where(
+            SubscriptionRequest.store_id == store1_id, SubscriptionRequest.status == "pending"
+        )) == 1
+
+    with client.__class__(client.app, base_url=ORIGIN) as seller2:
+        assert signup(seller2, handle="subseller2", store="Sub Store Two").status_code == 303
+        assert onboard(seller2, slug="sub-store-two", name="Sub Store Two").status_code == 303
+        token2 = csrf_from(seller2.get("/seller/subscription").text)
+        r = seller2.post(
+            "/seller/subscription/request", data={"csrf": token2},
+            headers=headers(), follow_redirects=False,
+        )
+        assert r.status_code == 303 and r.headers["location"] == "/seller/subscription?ok=subscription_requested"
+        with SessionLocal() as db:
+            store2 = db.scalar(select(Store).where(Store.slug == "sub-store-two"))
+            assert store2 is not None
+            store2_id = store2.id
+            req2 = db.scalar(select(SubscriptionRequest).where(SubscriptionRequest.store_id == store2_id))
+            assert req2 is not None and req2.status == "pending" and req2.kind == "upgrade"
+            req2_id = req2.id
+            sub2_initial_id = db.scalar(select(Subscription.id).where(
+                Subscription.store_id == store2_id, Subscription.status == "active"
+            ))
+            assert sub2_initial_id is not None
+        # Tenant isolation: another seller cannot cancel or approve this store's request.
+        assert seller2.post(
+            f"/seller/subscription/requests/{req1_id}/cancel",
+            data={"csrf": token2}, headers=headers(),
+        ).status_code == 404
+        assert seller2.post(
+            f"/admin/subscriptions/requests/{req1_id}/approve",
+            data={"csrf": token2, "duration_days": "30"}, headers=headers(),
+        ).status_code == 404
+    with SessionLocal() as db:
+        unchanged_req = db.get(SubscriptionRequest, req1_id)
+        assert unchanged_req is not None and unchanged_req.status == "pending"
+
+    admin_id = make_admin("subadmin@example.com")
+    admin = login_as(client.app, "subadmin@example.com", "AdminPassword123!")
+    try:
+        overview = admin.get("/admin")
+        assert overview.status_code == 200
+        for text in ("درخواست‌های اشتراک", "حرفه‌ای منقضی‌شده"):
+            assert text in overview.text
+        listing = admin.get("/admin/subscriptions")
+        assert listing.status_code == 200
+        for text in (
+            "اشتراک‌ها", "Sub Store One", "Sub Store Two", "sub-store-one",
+            "subseller1", "subseller2", f"#{req1_id}", f"#{req2_id}", "در انتظار بررسی",
+        ):
+            assert text in listing.text, text
+        filtered = admin.get("/admin/subscriptions?status=pending&kind=upgrade&q=sub-store-one")
+        assert filtered.status_code == 200
+        assert f"#{req1_id}" in filtered.text and "Sub Store One" in filtered.text
+        assert "Sub Store Two" not in filtered.text
+        empty = admin.get("/admin/subscriptions?status=approved&kind=renewal")
+        assert empty.status_code == 200
+        assert f"#{req1_id}" not in empty.text and f"#{req2_id}" not in empty.text
+        assert "درخواست اشتراکی با این فیلترها پیدا نشد." in empty.text
+
+        detail = admin.get(f"/admin/subscriptions/requests/{req1_id}")
+        assert detail.status_code == 200
+        for text in (
+            "Sub Store One", "subseller1", "ارتقا به حرفه‌ای",
+            "تصمیم‌گیری درباره درخواست", "تأیید و فعال‌سازی حرفه‌ای",
+        ):
+            assert text in detail.text, text
+        admin_token = csrf_from(detail.text)
+        confirm_approve = admin.post(
+            f"/admin/subscriptions/requests/{req1_id}/confirm",
+            data={
+                "decision": "approve", "duration_days": "30",
+                "admin_note": "یادداشت محرمانه تأیید", "csrf": admin_token,
+                "next": f"/admin/subscriptions/requests/{req1_id}",
+            },
+            headers=headers(), follow_redirects=False,
+        )
+        assert confirm_approve.status_code == 200
+        for text in (
+            "تأیید و فعال‌سازی درخواست اشتراک", "30 روز",
+            "یادداشت محرمانه تأیید",
+            f'action="/admin/subscriptions/requests/{req1_id}/approve"',
+            'name="duration_days" value="30"',
+        ):
+            assert text in confirm_approve.text, text
+        with SessionLocal() as db:
+            not_yet = db.get(SubscriptionRequest, req1_id)
+            assert not_yet is not None and not_yet.status == "pending" and not_yet.admin_note is None
+            initial_sub = db.get(Subscription, initial_sub_id)
+            assert initial_sub is not None and initial_sub.status == "active"
+
+        for duration in ("0", "3651", "abc"):
+            assert admin.post(
+                f"/admin/subscriptions/requests/{req1_id}/approve",
+                data={"duration_days": duration, "csrf": admin_token},
+                headers=headers(),
+            ).status_code == 400
+        assert admin.post(
+            f"/admin/subscriptions/requests/{req1_id}/approve",
+            data={"duration_days": "30", "admin_note": "x" * 1001, "csrf": admin_token},
+            headers=headers(),
+        ).status_code == 400
+        assert admin.post(
+            f"/admin/subscriptions/requests/{req1_id}/approve",
+            data={"duration_days": "30", "csrf": "bad"}, headers=headers(),
+        ).status_code == 403
+        assert admin.post(
+            f"/admin/subscriptions/requests/{req1_id}/confirm",
+            data={"decision": "maybe", "csrf": admin_token}, headers=headers(),
+        ).status_code == 400
+        assert admin.get("/admin/subscriptions/requests/999999").status_code == 404
+        with SessionLocal() as db:
+            pending_req = db.get(SubscriptionRequest, req1_id)
+            assert pending_req is not None and pending_req.status == "pending"
+
+        approved_at = datetime.now(timezone.utc)
+        r = admin.post(
+            f"/admin/subscriptions/requests/{req1_id}/approve",
+            data={
+                "duration_days": "30", "admin_note": "یادداشت محرمانه تأیید",
+                "csrf": admin_token, "next": f"/admin/subscriptions/requests/{req1_id}",
+            },
+            headers=headers(), follow_redirects=False,
+        )
+        assert r.status_code == 303
+        assert r.headers["location"] == f"/admin/subscriptions/requests/{req1_id}?ok=request_approved"
+        approved_detail = admin.get(r.headers["location"])
+        assert approved_detail.status_code == 200
+        for text in ("درخواست اشتراک تأیید شد", "تأییدشده", "یادداشت محرمانه تأیید"):
+            assert text in approved_detail.text, text
+        with SessionLocal() as db:
+            approved_req = db.get(SubscriptionRequest, req1_id)
+            assert approved_req is not None and approved_req.status == "approved"
+            assert approved_req.admin_note == "یادداشت محرمانه تأیید"
+            assert approved_req.reviewed_by_user_id == admin_id and approved_req.reviewed_at is not None
+            old_sub = db.get(Subscription, initial_sub_id)
+            assert old_sub is not None and old_sub.status == "expired"
+            active_pro = db.scalar(select(Subscription).where(
+                Subscription.store_id == store1_id, Subscription.status == "active"
+            ))
+            assert active_pro is not None and active_pro.plan == "pro" and active_pro.product_limit is None
+            assert active_pro.starts_at is not None and active_pro.ends_at is not None
+            assert abs((active_pro.ends_at - (approved_at + timedelta(days=30))).total_seconds()) < 15
+            approved_log = db.scalar(select(AuditLog).where(
+                AuditLog.action == "subscription.request_approved"
+            ).order_by(AuditLog.id.desc()))
+            assert approved_log is not None and approved_log.actor_user_id == admin_id
+            assert approved_log.entity_id == str(req1_id)
+            changed_logs = db.scalars(select(AuditLog).where(
+                AuditLog.action == "subscription.changed", AuditLog.entity_type == "store",
+                AuditLog.entity_id == str(store1_id),
+            )).all()
+            assert len(changed_logs) == 1 and changed_logs[0].actor_user_id == admin_id
+            other_req = db.get(SubscriptionRequest, req2_id)
+            assert other_req is not None and other_req.status == "pending"
+            other_sub = db.get(Subscription, sub2_initial_id)
+            assert other_sub is not None and other_sub.status == "active" and other_sub.plan == "free"
+            pro_id = active_pro.id
+        assert admin.post(
+            f"/admin/subscriptions/requests/{req1_id}/approve",
+            data={"duration_days": "30", "csrf": admin_token}, headers=headers(),
+        ).status_code == 409
+        assert admin.post(
+            f"/admin/subscriptions/requests/{req1_id}/reject",
+            data={"admin_note": "late", "csrf": admin_token}, headers=headers(),
+        ).status_code == 409
+
+        pro_after = client.get("/seller/subscription")
+        assert pro_after.status_code == 200
+        for text in (
+            "حرفه‌ای", "نامحدود", "روز باقی‌مانده", "تأییدشده",
+            "درخواست تمدید حرفه‌ای",
+        ):
+            assert text in pro_after.text, text
+        assert "یادداشت محرمانه تأیید" not in pro_after.text
+        renewal_token = csrf_from(pro_after.text)
+        with SessionLocal() as db:
+            old_pro = db.get(Subscription, pro_id)
+            assert old_pro is not None
+            old_pro_end = old_pro.ends_at
+            assert old_pro_end is not None
+        r = client.post(
+            "/seller/subscription/request", data={"csrf": renewal_token},
+            headers=headers(), follow_redirects=False,
+        )
+        assert r.status_code == 303 and r.headers["location"] == "/seller/subscription?ok=subscription_requested"
+        with SessionLocal() as db:
+            req3 = db.scalar(select(SubscriptionRequest).where(
+                SubscriptionRequest.store_id == store1_id, SubscriptionRequest.status == "pending"
+            ))
+            assert req3 is not None and req3.plan == "pro" and req3.kind == "renewal"
+            req3_id = req3.id
+        assert client.post(
+            "/seller/subscription/request", data={"csrf": renewal_token}, headers=headers()
+        ).status_code == 409
+        r = admin.post(
+            f"/admin/subscriptions/requests/{req3_id}/confirm",
+            data={
+                "decision": "approve", "duration_days": "30", "admin_note": "تمدید شد",
+                "csrf": admin_token,
+            },
+            headers=headers(), follow_redirects=False,
+        )
+        assert r.status_code == 200 and "تمدید از تاریخ پایان اشتراک فعال" in r.text
+        r = admin.post(
+            f"/admin/subscriptions/requests/{req3_id}/approve",
+            data={"duration_days": "30", "admin_note": "تمدید شد", "csrf": admin_token},
+            headers=headers(), follow_redirects=False,
+        )
+        assert r.status_code == 303
+        assert r.headers["location"] == f"/admin/subscriptions/requests/{req3_id}?ok=request_approved"
+        with SessionLocal() as db:
+            old_pro = db.get(Subscription, pro_id)
+            assert old_pro is not None and old_pro.status == "expired"
+            renewed = db.scalar(select(Subscription).where(
+                Subscription.store_id == store1_id, Subscription.status == "active"
+            ))
+            assert renewed is not None and renewed.plan == "pro"
+            assert renewed.ends_at == old_pro_end + timedelta(days=30)
+            assert db.scalar(select(func.count(Subscription.id)).where(
+                Subscription.store_id == store1_id, Subscription.status == "active"
+            )) == 1
+
+        with SessionLocal() as db:
+            sub2_before = db.get(Subscription, sub2_initial_id)
+            assert sub2_before is not None
+            sub2_snapshot = (
+                sub2_before.status, sub2_before.plan, sub2_before.ends_at,
+                db.scalar(select(func.count(Subscription.id)).where(
+                    Subscription.store_id == store2_id
+                )),
+            )
+        reject_confirm = admin.post(
+            f"/admin/subscriptions/requests/{req2_id}/confirm",
+            data={
+                "decision": "reject", "admin_note": "یادداشت رد",
+                "csrf": admin_token, "next": f"/admin/subscriptions/requests/{req2_id}",
+            },
+            headers=headers(), follow_redirects=False,
+        )
+        assert reject_confirm.status_code == 200
+        assert "رد درخواست اشتراک" in reject_confirm.text
+        assert "پلن فروشگاه، تاریخ پایان اشتراک و محصولات آن هیچ تغییری نمی‌کنند" in reject_confirm.text
+        with SessionLocal() as db:
+            pending_req2 = db.get(SubscriptionRequest, req2_id)
+            assert pending_req2 is not None and pending_req2.status == "pending"
+        r = admin.post(
+            f"/admin/subscriptions/requests/{req2_id}/reject",
+            data={
+                "admin_note": "یادداشت رد", "csrf": admin_token,
+                "next": f"/admin/subscriptions/requests/{req2_id}",
+            },
+            headers=headers(), follow_redirects=False,
+        )
+        assert r.status_code == 303
+        assert r.headers["location"] == f"/admin/subscriptions/requests/{req2_id}?ok=request_rejected"
+        rejected_detail = admin.get(r.headers["location"])
+        assert rejected_detail.status_code == 200
+        for text in ("درخواست اشتراک رد شد", "ردشده"):
+            assert text in rejected_detail.text
+        with SessionLocal() as db:
+            rejected_req = db.get(SubscriptionRequest, req2_id)
+            assert rejected_req is not None and rejected_req.status == "rejected"
+            assert rejected_req.admin_note == "یادداشت رد"
+            assert rejected_req.reviewed_by_user_id == admin_id and rejected_req.reviewed_at is not None
+            sub2_after = db.get(Subscription, sub2_initial_id)
+            assert sub2_after is not None
+            after_snapshot = (
+                sub2_after.status, sub2_after.plan, sub2_after.ends_at,
+                db.scalar(select(func.count(Subscription.id)).where(
+                    Subscription.store_id == store2_id
+                )),
+            )
+            assert after_snapshot == sub2_snapshot
+            assert db.scalar(select(func.count(AuditLog.id)).where(
+                AuditLog.entity_type == "store", AuditLog.entity_id == str(store2_id),
+                AuditLog.action == "subscription.changed",
+            )) == 0
+            rejected_log = db.scalar(select(AuditLog).where(
+                AuditLog.action == "subscription.request_rejected"
+            ))
+            assert rejected_log is not None and rejected_log.actor_user_id == admin_id
+            assert rejected_log.entity_id == str(req2_id)
+        assert admin.post(
+            f"/admin/subscriptions/requests/{req2_id}/approve",
+            data={"duration_days": "30", "csrf": admin_token}, headers=headers(),
+        ).status_code == 409
+        assert admin.post(
+            f"/admin/subscriptions/requests/{req2_id}/reject",
+            data={"admin_note": "again", "csrf": admin_token}, headers=headers(),
+        ).status_code == 409
+        r = admin.post(
+            f"/admin/subscriptions/requests/{req2_id}/note",
+            data={
+                "admin_note": "یادداشت تکمیلی", "csrf": admin_token,
+                "next": f"/admin/subscriptions/requests/{req2_id}",
+            },
+            headers=headers(), follow_redirects=False,
+        )
+        assert r.status_code == 303
+        assert r.headers["location"] == f"/admin/subscriptions/requests/{req2_id}?ok=request_noted"
+        noted = admin.get(r.headers["location"])
+        assert noted.status_code == 200
+        for text in ("یادداشت درخواست اشتراک ذخیره شد", "یادداشت تکمیلی"):
+            assert text in noted.text
+        assert admin.post(
+            f"/admin/subscriptions/requests/{req2_id}/note",
+            data={"admin_note": "x" * 1001, "csrf": admin_token}, headers=headers(),
+        ).status_code == 400
+        assert admin.post(
+            f"/admin/subscriptions/requests/{req2_id}/note",
+            data={"admin_note": "x", "csrf": "bad"}, headers=headers(),
+        ).status_code == 403
+        with SessionLocal() as db:
+            noted_req = db.get(SubscriptionRequest, req2_id)
+            assert noted_req is not None and noted_req.status == "rejected"
+            assert noted_req.admin_note == "یادداشت تکمیلی"
+            assert db.scalar(select(func.count(AuditLog.id)).where(
+                AuditLog.action == "subscription.request_noted"
+            )) == 1
+    finally:
+        admin.__exit__(None, None, None)
+
+    seller2_after = login_as(client.app, "subseller2", "Password123!")
+    try:
+        page2 = seller2_after.get("/seller/subscription")
+        assert page2.status_code == 200
+        assert "رایگان" in page2.text and "ردشده" in page2.text
+        assert "یادداشت تکمیلی" not in page2.text and "یادداشت رد" not in page2.text
+        assert "در انتظار بررسی" not in page2.text
+    finally:
+        seller2_after.__exit__(None, None, None)
+
+
+def test_subscription_cancel_expired_pro_fallback_quota_and_rate_limits(client):
+    assert signup(client, handle="quotaseller", store="Quota Store").status_code == 303
+    assert onboard(client, slug="quota-store", name="Quota Store").status_code == 303
+    with SessionLocal() as db:
+        seller = db.scalar(select(User).where(User.instagram_handle == "quotaseller"))
+        store = db.scalar(select(Store).where(Store.slug == "quota-store"))
+        assert seller is not None and store is not None
+        seller_id, store_id = seller.id, store.id
+        cat = db.scalar(select(Category.id).order_by(Category.id))
+        for n in range(10):
+            db.add(Product(
+                store_id=store_id, category_id=cat, title=f"Free Product {n}",
+                description="x", price_toman=10000, sku=f"FREE-{n}",
+                is_available=True, is_active=True, status="draft",
+            ))
+        archived = Product(
+            store_id=store_id, category_id=cat, title="Archived Extra",
+            description="x", price_toman=10000, sku="FREE-ARCH",
+            is_available=True, is_active=True, status="archived",
+        )
+        db.add(archived)
+        db.flush()
+        db.add(ProductImage(
+            product_id=archived.id, storage_key="a" * 48 + ".webp",
+            mime_type="image/webp", size_bytes=1, sort_order=0,
+        ))
+        db.commit()
+        archived_id = archived.id
+
+    page = client.get("/seller/subscription")
+    assert page.status_code == 200
+    assert '10 <span class="stat-divider">/</span> ۱۰' in page.text
+    assert "سقف پلن رایگان ۱۰ محصول فعال است" in page.text
+    assert "اشتراک حرفه‌ای منقضی شده است" not in page.text
+    token = csrf_from(page.text)
+    media_before = {p.name for p in MEDIA.glob("*.webp")}
+    r = create_product(client, title="Blocked Free", sku="BLOCKED-1", status="draft")
+    assert r.status_code == 200 and "در پلن رایگان حداکثر ۱۰ محصول فعال دارید." in r.text
+    assert {p.name for p in MEDIA.glob("*.webp")} == media_before
+    assert client.post(
+        f"/seller/products/{archived_id}/restore", data={"csrf": token}, headers=headers()
+    ).status_code == 409
+    with SessionLocal() as db:
+        assert db.scalar(select(func.count(Product.id)).where(
+            Product.store_id == store_id
+        )) == 11
+        archived_after = db.get(Product, archived_id)
+        assert archived_after is not None and archived_after.status == "archived"
+
+    r = client.post(
+        "/seller/subscription/request", data={"csrf": token},
+        headers=headers(), follow_redirects=False,
+    )
+    assert r.status_code == 303
+    with SessionLocal() as db:
+        req = db.scalar(select(SubscriptionRequest).where(
+            SubscriptionRequest.store_id == store_id, SubscriptionRequest.status == "pending"
+        ))
+        assert req is not None
+        req_id = req.id
+    assert client.post(
+        f"/seller/subscription/requests/{req_id}/cancel",
+        data={"csrf": "bad"}, headers=headers(),
+    ).status_code == 403
+    assert client.post(
+        f"/seller/subscription/requests/{req_id}/cancel",
+        data={"csrf": token}, headers=headers("http://evil.example"),
+    ).status_code == 403
+    r = client.post(
+        f"/seller/subscription/requests/{req_id}/cancel",
+        data={"csrf": token}, headers=headers(), follow_redirects=False,
+    )
+    assert r.status_code == 303 and r.headers["location"] == "/seller/subscription?ok=subscription_cancelled"
+    cancelled_page = client.get(r.headers["location"])
+    assert cancelled_page.status_code == 200
+    for text in ("درخواست در انتظار اشتراک لغو شد.", "لغوشده"):
+        assert text in cancelled_page.text
+    with SessionLocal() as db:
+        cancelled = db.get(SubscriptionRequest, req_id)
+        assert cancelled is not None and cancelled.status == "cancelled"
+        assert cancelled.reviewed_at is not None and cancelled.reviewed_by_user_id is None
+        assert db.scalar(select(AuditLog.id).where(
+            AuditLog.action == "subscription.request_cancelled",
+            AuditLog.actor_user_id == seller_id,
+        )) is not None
+        assert db.scalar(select(func.count(Subscription.id)).where(
+            Subscription.store_id == store_id, Subscription.status == "active"
+        )) == 1
+    assert client.post(
+        f"/seller/subscription/requests/{req_id}/cancel",
+        data={"csrf": token}, headers=headers(),
+    ).status_code == 409
+
+    r = client.post(
+        "/seller/subscription/request", data={"csrf": token},
+        headers=headers(), follow_redirects=False,
+    )
+    assert r.status_code == 303
+    with SessionLocal() as db:
+        pending_req = db.scalar(select(SubscriptionRequest).where(
+            SubscriptionRequest.store_id == store_id, SubscriptionRequest.status == "pending"
+        ))
+        assert pending_req is not None
+        pending_req_id = pending_req.id
+    admin_id = make_admin("quotaadmin@example.com")
+    admin = login_as(client.app, "quotaadmin@example.com", "AdminPassword123!")
+    try:
+        admin_token = csrf_from(admin.get(f"/admin/stores/{store_id}").text)
+        r = admin.post(
+            f"/admin/subscriptions/requests/{pending_req_id}/approve",
+            data={"duration_days": "30", "admin_note": "تأیید", "csrf": admin_token},
+            headers=headers(), follow_redirects=False,
+        )
+        assert r.status_code == 303
+        with SessionLocal() as db:
+            active_pro = db.scalar(select(Subscription).where(
+                Subscription.store_id == store_id, Subscription.status == "active"
+            ))
+            assert active_pro is not None and active_pro.plan == "pro"
+            pro_id = active_pro.id
+
+        dashboard = client.get("/seller/dashboard")
+        assert dashboard.status_code == 200 and "محصولات فعال نامحدود" in dashboard.text
+        pro_page = client.get("/seller/subscription")
+        assert pro_page.status_code == 200
+        assert "روز باقی‌مانده" in pro_page.text
+        assert '10 <span class="stat-divider">/</span> نامحدود' in pro_page.text
+        pro_token = csrf_from(pro_page.text)
+        r = create_product(client, title="Pro Product", sku="PRO-1", status="draft")
+        assert r.status_code == 303 and r.headers["location"] == "/seller/products?ok=product_draft"
+        r = client.post(
+            f"/seller/products/{archived_id}/restore",
+            data={"csrf": pro_token}, headers=headers(), follow_redirects=False,
+        )
+        assert r.status_code == 303 and r.headers["location"] == "/seller/products?ok=product_restored"
+        with SessionLocal() as db:
+            assert db.scalar(select(func.count(Product.id)).where(
+                Product.store_id == store_id
+            )) == 12
+            restored = db.get(Product, archived_id)
+            assert restored is not None and restored.status == "draft"
+            assert db.scalar(select(func.count(Product.id)).where(
+                Product.store_id == store_id, Product.is_active == True,
+                Product.status != "archived",
+            )) == 12
+
+        with SessionLocal() as db:
+            pro = db.get(Subscription, pro_id)
+            assert pro is not None
+            pro.ends_at = datetime.now(timezone.utc) - timedelta(hours=1)
+            db.commit()
+        expired_page = client.get("/seller/subscription")
+        assert expired_page.status_code == 200
+        for text in (
+            "اشتراک حرفه‌ای منقضی شده است", "پایان اشتراک حرفه‌ای",
+            "پلن رایگان", "منقضی", "درخواست تمدید حرفه‌ای",
+        ):
+            assert text in expired_page.text, text
+        assert '12 <span class="stat-divider">/</span> ۱۰' in expired_page.text
+        with SessionLocal() as db:
+            expired_pro = db.get(Subscription, pro_id)
+            assert expired_pro is not None and expired_pro.status == "expired"
+            active_free = db.scalar(select(Subscription).where(
+                Subscription.store_id == store_id, Subscription.status == "active"
+            ))
+            assert active_free is not None and active_free.plan == "free"
+            assert active_free.product_limit == 10
+            assert db.scalar(select(func.count(Product.id)).where(
+                Product.store_id == store_id
+            )) == 12
+            system_log = db.scalar(select(AuditLog).where(
+                AuditLog.action == "subscription.changed", AuditLog.entity_type == "store",
+                AuditLog.entity_id == str(store_id), AuditLog.actor_user_id.is_(None),
+            ).order_by(AuditLog.id.desc()))
+            assert system_log is not None
+        with SessionLocal() as db:
+            cat = db.scalar(select(Category.id).order_by(Category.id))
+            blocked_restore = Product(
+                store_id=store_id, category_id=cat, title="Expired Extra",
+                description="x", price_toman=10000, sku="EXP-ARCH",
+                is_available=True, is_active=True, status="archived",
+            )
+            db.add(blocked_restore)
+            db.flush()
+            db.add(ProductImage(
+                product_id=blocked_restore.id, storage_key="b" * 48 + ".webp",
+                mime_type="image/webp", size_bytes=1, sort_order=0,
+            ))
+            db.commit()
+            blocked_restore_id = blocked_restore.id
+        media_before = {p.name for p in MEDIA.glob("*.webp")}
+        r = create_product(client, title="Blocked Expired", sku="BLOCKED-2", status="draft")
+        assert r.status_code == 200 and "در پلن رایگان حداکثر ۱۰ محصول فعال دارید." in r.text
+        assert {p.name for p in MEDIA.glob("*.webp")} == media_before
+        assert client.post(
+            f"/seller/products/{blocked_restore_id}/restore",
+            data={"csrf": pro_token}, headers=headers(),
+        ).status_code == 409
+        with SessionLocal() as db:
+            assert db.scalar(select(func.count(Product.id)).where(
+                Product.store_id == store_id
+            )) == 13
+            still_archived = db.get(Product, blocked_restore_id)
+            assert still_archived is not None and still_archived.status == "archived"
+
+        renewal_token = csrf_from(expired_page.text)
+        r = client.post(
+            "/seller/subscription/request", data={"csrf": renewal_token},
+            headers=headers(), follow_redirects=False,
+        )
+        assert r.status_code == 303
+        with SessionLocal() as db:
+            renewal = db.scalar(select(SubscriptionRequest).where(
+                SubscriptionRequest.store_id == store_id,
+                SubscriptionRequest.status == "pending",
+            ))
+            assert renewal is not None and renewal.plan == "pro" and renewal.kind == "renewal"
+            renewal_id = renewal.id
+
+        expired_stores = admin.get("/admin/stores?plan=expired")
+        assert expired_stores.status_code == 200 and "Quota Store" in expired_stores.text
+        pro_stores = admin.get("/admin/stores?plan=pro")
+        assert pro_stores.status_code == 200 and "Quota Store" not in pro_stores.text
+        subscriptions_page = admin.get("/admin/subscriptions")
+        assert subscriptions_page.status_code == 200
+        for text in (
+            "Quota Store", "فروشگاه‌های با اشتراک حرفه‌ای منقضی‌شده",
+            "در انتظار بررسی",
+        ):
+            assert text in subscriptions_page.text, text
+        detail = admin.get(f"/admin/stores/{store_id}")
+        assert detail.status_code == 200 and "حرفه‌ای منقضی‌شده" in detail.text
+        request_detail = admin.get(f"/admin/subscriptions/requests/{renewal_id}")
+        assert request_detail.status_code == 200 and "تمدید حرفه‌ای" in request_detail.text
+
+        # Wire the new seller and admin subscription rate-limit scopes.
+        with SessionLocal() as db:
+            seller_buckets = db.scalars(select(RateLimitBucket).where(
+                RateLimitBucket.key.like("subscription-request:%")
+            )).all()
+            assert seller_buckets
+            for bucket in seller_buckets:
+                bucket.count = 20
+            db.commit()
+        assert client.post(
+            "/seller/subscription/request", data={"csrf": renewal_token}, headers=headers()
+        ).status_code == 429
+        with SessionLocal() as db:
+            admin_buckets = db.scalars(select(RateLimitBucket).where(
+                RateLimitBucket.key.like("admin-subscription:%")
+            )).all()
+            assert admin_buckets
+            for bucket in admin_buckets:
+                bucket.count = 120
+            db.commit()
+        assert admin.post(
+            f"/admin/subscriptions/requests/{renewal_id}/note",
+            data={"admin_note": "x", "csrf": admin_token}, headers=headers(),
+        ).status_code == 429
+    finally:
+        admin.__exit__(None, None, None)
+
+
+def test_admin_manual_plan_confirmation_extension_limits_and_role_boundaries(client):
+    assert signup(client, handle="manualseller", store="Manual Store").status_code == 303
+    assert onboard(client, slug="manual-store", name="Manual Store").status_code == 303
+    assert create_product(client, title="Keep Me Product", sku="KEEP-1").status_code == 303
+    with SessionLocal() as db:
+        store = db.scalar(select(Store).where(Store.slug == "manual-store"))
+        assert store is not None
+        store_id = store.id
+        product_id = db.scalar(select(Product.id).where(Product.sku == "KEEP-1"))
+        assert product_id is not None
+        active = db.scalar(select(Subscription).where(
+            Subscription.store_id == store_id, Subscription.status == "active"
+        ))
+        assert active is not None and active.plan == "free"
+        free_id = active.id
+    seller_token = csrf_from(client.get("/seller/subscription").text)
+    admin_id = make_admin("manualadmin@example.com")
+    admin = login_as(client.app, "manualadmin@example.com", "AdminPassword123!")
+    try:
+        assert client.get("/admin/subscriptions").status_code == 404
+        assert admin.get("/seller/subscription").status_code == 404
+        admin_token = csrf_from(admin.get("/admin").text)
+        assert admin.post(
+            "/seller/subscription/request", data={"csrf": admin_token}, headers=headers()
+        ).status_code == 404
+        for path in (
+            f"/admin/stores/{store_id}/plan/confirm",
+            f"/admin/stores/{store_id}/plan",
+        ):
+            assert client.post(
+                path, data={"plan": "pro", "duration_days": "30", "csrf": seller_token},
+                headers=headers(),
+            ).status_code == 404
+        for action in ("confirm", "approve", "reject", "note"):
+            path = (
+                f"/admin/subscriptions/requests/1/{action}"
+                if action != "confirm"
+                else "/admin/subscriptions/requests/1/confirm"
+            )
+            assert client.post(
+                path, data={"csrf": seller_token, "duration_days": "30", "decision": "approve"},
+                headers=headers(),
+            ).status_code == 404
+        with client.__class__(client.app, base_url=ORIGIN) as anon:
+            for path in ("/seller/subscription", "/admin/subscriptions"):
+                r = anon.get(path, follow_redirects=False)
+                assert r.status_code == 303 and r.headers["location"] == "/login"
+        for path in (f"/admin/stores/{store_id}/plan/confirm", f"/admin/stores/{store_id}/plan"):
+            assert admin.post(
+                path, data={"plan": "pro", "duration_days": "30", "csrf": "bad"},
+                headers=headers(),
+            ).status_code == 403
+            assert admin.post(
+                path, data={"plan": "pro", "duration_days": "30", "csrf": admin_token},
+                headers=headers("http://evil.example"),
+            ).status_code == 403
+
+        confirm = admin.post(
+            f"/admin/stores/{store_id}/plan/confirm",
+            data={
+                "plan": "pro", "duration_days": "60", "csrf": admin_token,
+                "next": f"/admin/stores/{store_id}",
+            },
+            headers=headers(), follow_redirects=False,
+        )
+        assert confirm.status_code == 200
+        for text in (
+            "تأیید تغییر پلن فروشگاه", "60 روز",
+            "شروع دوره جدید از زمان فعال‌سازی",
+            'name="duration_days" value="60"',
+            f'action="/admin/stores/{store_id}/plan"',
+        ):
+            assert text in confirm.text, text
+        with SessionLocal() as db:
+            current = db.scalar(select(Subscription).where(
+                Subscription.store_id == store_id, Subscription.status == "active"
+            ))
+            assert current is not None and current.plan == "free" and current.id == free_id
+        assert admin.post(
+            f"/admin/stores/{store_id}/plan/confirm",
+            data={"plan": "pro", "ends_at": "", "duration_days": "", "csrf": admin_token},
+            headers=headers(),
+        ).status_code == 400
+        assert admin.post(
+            f"/admin/stores/{store_id}/plan/confirm",
+            data={"plan": "pro", "duration_days": "3651", "csrf": admin_token},
+            headers=headers(),
+        ).status_code == 400
+        assert admin.post(
+            f"/admin/stores/{store_id}/plan/confirm",
+            data={"plan": "enterprise", "csrf": admin_token}, headers=headers(),
+        ).status_code == 400
+        assert admin.post(
+            f"/admin/stores/{store_id}/plan",
+            data={"plan": "pro", "duration_days": "0", "csrf": admin_token}, headers=headers(),
+        ).status_code == 400
+        assert admin.post(
+            f"/admin/stores/{store_id}/plan",
+            data={"plan": "pro", "ends_at": "", "csrf": admin_token}, headers=headers(),
+        ).status_code == 400
+
+        before = datetime.now(timezone.utc)
+        r = admin.post(
+            f"/admin/stores/{store_id}/plan",
+            data={
+                "plan": "pro", "duration_days": "60", "csrf": admin_token,
+                "next": f"/admin/stores/{store_id}",
+            },
+            headers=headers(), follow_redirects=False,
+        )
+        assert r.status_code == 303 and r.headers["location"] == f"/admin/stores/{store_id}?ok=plan"
+        after_detail = admin.get(r.headers["location"])
+        assert after_detail.status_code == 200 and "پلن فروشگاه به‌روزرسانی شد." in after_detail.text
+        with SessionLocal() as db:
+            old_free = db.get(Subscription, free_id)
+            assert old_free is not None and old_free.status == "expired"
+            pro = db.scalar(select(Subscription).where(
+                Subscription.store_id == store_id, Subscription.status == "active"
+            ))
+            assert pro is not None and pro.plan == "pro" and pro.product_limit is None
+            assert pro.ends_at is not None
+            assert abs((pro.ends_at - (before + timedelta(days=60))).total_seconds()) < 15
+            pro_id, pro_end = pro.id, pro.ends_at
+            log = db.scalar(select(AuditLog).where(
+                AuditLog.action == "subscription.changed", AuditLog.entity_id == str(store_id),
+                AuditLog.actor_user_id == admin_id,
+            ))
+            assert log is not None
+
+        r = admin.post(
+            f"/admin/stores/{store_id}/plan/confirm",
+            data={"plan": "pro", "duration_days": "30", "csrf": admin_token},
+            headers=headers(), follow_redirects=False,
+        )
+        assert r.status_code == 200 and "تمدید از تاریخ پایان اشتراک فعال" in r.text
+        r = admin.post(
+            f"/admin/stores/{store_id}/plan",
+            data={"plan": "pro", "duration_days": "30", "csrf": admin_token},
+            headers=headers(), follow_redirects=False,
+        )
+        assert r.status_code == 303 and r.headers["location"] == "/admin"
+        with SessionLocal() as db:
+            old_pro = db.get(Subscription, pro_id)
+            assert old_pro is not None and old_pro.status == "expired"
+            extended = db.scalar(select(Subscription).where(
+                Subscription.store_id == store_id, Subscription.status == "active"
+            ))
+            assert extended is not None and extended.plan == "pro"
+            assert extended.ends_at == pro_end + timedelta(days=30)
+            ext_id, ext_end = extended.id, extended.ends_at
+            assert ext_end is not None
+        too_early = ext_end - timedelta(days=1)
+        early_raw = too_early.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M")
+        assert admin.post(
+            f"/admin/stores/{store_id}/plan",
+            data={"plan": "pro", "ends_at": early_raw, "csrf": admin_token},
+            headers=headers(),
+        ).status_code == 400
+        assert admin.post(
+            f"/admin/stores/{store_id}/plan/confirm",
+            data={"plan": "pro", "ends_at": early_raw, "csrf": admin_token},
+            headers=headers(),
+        ).status_code == 400
+        with SessionLocal() as db:
+            after_early = db.scalar(select(Subscription).where(
+                Subscription.store_id == store_id, Subscription.status == "active"
+            ))
+            assert after_early is not None and after_early.id == ext_id
+            assert after_early.ends_at == ext_end
+
+        manual_end = (datetime.now(timezone.utc) + timedelta(days=200)).replace(second=0, microsecond=0)
+        manual_raw = manual_end.strftime("%Y-%m-%dT%H:%M")
+        manual_confirm = admin.post(
+            f"/admin/stores/{store_id}/plan/confirm",
+            data={"plan": "pro", "ends_at": manual_raw, "csrf": admin_token},
+            headers=headers(), follow_redirects=False,
+        )
+        assert manual_confirm.status_code == 200
+        assert "تاریخ پایان دستی" in manual_confirm.text
+        assert 'name="ends_at"' in manual_confirm.text and 'name="duration_days"' not in manual_confirm.text
+        r = admin.post(
+            f"/admin/stores/{store_id}/plan",
+            data={"plan": "pro", "ends_at": manual_raw, "csrf": admin_token},
+            headers=headers(), follow_redirects=False,
+        )
+        assert r.status_code == 303
+        with SessionLocal() as db:
+            manual_pro = db.scalar(select(Subscription).where(
+                Subscription.store_id == store_id, Subscription.status == "active"
+            ))
+            assert manual_pro is not None and manual_pro.plan == "pro"
+            assert manual_pro.ends_at == manual_end
+            manual_id = manual_pro.id
+
+        free_confirm = admin.post(
+            f"/admin/stores/{store_id}/plan/confirm",
+            data={"plan": "free", "ends_at": "", "csrf": admin_token},
+            headers=headers(), follow_redirects=False,
+        )
+        assert free_confirm.status_code == 200
+        for text in (
+            "با تغییر به پلن رایگان",
+            "پایان اشتراک فعال و فعال‌سازی پلن رایگان",
+        ):
+            assert text in free_confirm.text
+        with SessionLocal() as db:
+            still_pro = db.scalar(select(Subscription).where(
+                Subscription.store_id == store_id, Subscription.status == "active"
+            ))
+            assert still_pro is not None and still_pro.plan == "pro"
+        r = admin.post(
+            f"/admin/stores/{store_id}/plan",
+            data={"plan": "free", "ends_at": "", "csrf": admin_token, "next": "/admin/stores"},
+            headers=headers(), follow_redirects=False,
+        )
+        assert r.status_code == 303 and r.headers["location"] == "/admin/stores?ok=plan"
+        assert "پلن فروشگاه به‌روزرسانی شد." in admin.get(r.headers["location"]).text
+        with SessionLocal() as db:
+            ended_pro = db.get(Subscription, manual_id)
+            assert ended_pro is not None and ended_pro.status == "expired"
+            active_free = db.scalar(select(Subscription).where(
+                Subscription.store_id == store_id, Subscription.status == "active"
+            ))
+            assert active_free is not None and active_free.plan == "free"
+            assert active_free.product_limit == 10 and active_free.ends_at is None
+            kept = db.get(Product, product_id)
+            assert kept is not None and kept.is_active is True and kept.title == "Keep Me Product"
+            free_id2 = active_free.id
+
+        with SessionLocal() as db:
+            current_free = db.get(Subscription, free_id2)
+            assert current_free is not None
+            current_free.status = "expired"
+            unlimited = Subscription(
+                store_id=store_id, plan="pro", status="active",
+                starts_at=datetime.now(timezone.utc), ends_at=None, product_limit=None,
+            )
+            db.add(unlimited)
+            db.flush()
+            db.commit()
+            unlimited_id = unlimited.id
+        unlimited_confirm = admin.post(
+            f"/admin/stores/{store_id}/plan/confirm",
+            data={"plan": "pro", "duration_days": "30", "csrf": admin_token},
+            headers=headers(), follow_redirects=False,
+        )
+        assert unlimited_confirm.status_code == 200 and "نامحدود" in unlimited_confirm.text
+        r = admin.post(
+            f"/admin/stores/{store_id}/plan",
+            data={"plan": "pro", "duration_days": "30", "csrf": admin_token},
+            headers=headers(), follow_redirects=False,
+        )
+        assert r.status_code == 303
+        with SessionLocal() as db:
+            old_unlimited = db.get(Subscription, unlimited_id)
+            assert old_unlimited is not None and old_unlimited.status == "expired"
+            final_active = db.scalar(select(Subscription).where(
+                Subscription.store_id == store_id, Subscription.status == "active"
+            ))
+            assert final_active is not None and final_active.plan == "pro"
+            assert final_active.ends_at is None and final_active.product_limit is None
+            assert (db.scalar(select(func.count(AuditLog.id)).where(
+                AuditLog.action == "subscription.changed", AuditLog.entity_id == str(store_id),
+                AuditLog.actor_user_id == admin_id,
+            )) or 0) >= 4
     finally:
         admin.__exit__(None, None, None)

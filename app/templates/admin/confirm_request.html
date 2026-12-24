@@ -1,0 +1,71 @@
+{% extends 'base.html' %}
+{% from '_icons.html' import icon %}
+{% block title %}تأیید {{ 'درخواست اشتراک' if decision == 'approve' else 'رد درخواست' }} | مدیریت شلف{% endblock %}
+{% block content %}
+{% set active_tab = 'subscriptions' %}
+<section class="section admin-section confirm-section">
+  <div class="form-header">
+    <a class="back-link" href="/admin/subscriptions/requests/{{ sub_req.id }}">{{ icon('arrow-right') }}<span>بازگشت به درخواست</span></a>
+    <span class="eyebrow">{{ icon('shield') }} تأیید اقدام مدیریتی</span>
+    <h1>{{ 'تأیید و فعال‌سازی درخواست اشتراک' if decision == 'approve' else 'رد درخواست اشتراک' }}</h1>
+    <p class="page-lead">این تصمیم هنوز ثبت نشده است. پس از بررسی خلاصه زیر، برای ثبت نهایی تأیید کنید.</p>
+  </div>
+
+  {% include 'admin/_tabs.html' %}
+
+  <div class="form-card narrow-form confirm-card">
+    <div class="admin-warning-note">
+      {{ icon('alert') }}
+      <span>
+        {% if decision == 'approve' %}
+        با تأیید این درخواست، پلن حرفه‌ای فروشگاه فعال یا تمدید می‌شود. اگر اشتراک حرفه‌ای فعال باشد دوره از تاریخ پایان فعلی تمدید می‌شود؛ در غیر این صورت دوره جدید از زمان تأیید آغاز می‌شود. این اقدام پرداخت را به‌صورت خودکار بررسی نمی‌کند و فقط پس از هماهنگی دستی انجام می‌شود.
+        {% else %}
+        با رد این درخواست، وضعیت درخواست به «ردشده» تغییر می‌کند اما پلن فروشگاه، تاریخ پایان اشتراک و محصولات آن هیچ تغییری نمی‌کنند.
+        {% endif %}
+      </span>
+    </div>
+
+    <dl class="admin-dl confirm-dl">
+      <div><dt>درخواست</dt><dd><bdi dir="ltr">#{{ sub_req.id }}</bdi> · {{ subscription_request_kind_labels.get(sub_req.kind, sub_req.kind) }}</dd></div>
+      <div><dt>فروشگاه</dt><dd>{{ store.name }} · <code dir="ltr">{{ store.slug }}</code></dd></div>
+      <div><dt>فروشنده</dt><dd>{{ owner.full_name }} · <bdi dir="ltr">{{ owner.instagram_handle or owner.email or '—' }}</bdi></dd></div>
+      <div><dt>تاریخ ثبت درخواست</dt><dd dir="ltr">{{ sub_req.created_at.strftime('%Y-%m-%d %H:%M') if sub_req.created_at else '—' }}</dd></div>
+      {% if decision == 'approve' %}
+      <div><dt>مدت دوره جدید</dt><dd>{{ duration_days }} روز</dd></div>
+      <div><dt>نحوه محاسبه</dt><dd>{{ preview.base_note }}</dd></div>
+      {% if preview.old_end %}
+      <div><dt>پایان فعلی اشتراک (UTC)</dt><dd dir="ltr">{{ preview.old_end.strftime('%Y-%m-%d %H:%M') }}</dd></div>
+      {% endif %}
+      <div>
+        <dt>پایان اشتراک پس از تأیید (UTC)</dt>
+        <dd dir="ltr">
+          {% if preview.unlimited %}نامحدود{% elif preview.new_end %}{{ preview.new_end.strftime('%Y-%m-%d %H:%M') }}{% else %}—{% endif %}
+        </dd>
+      </div>
+      {% endif %}
+      <div>
+        <dt>یادداشت مدیریت</dt>
+        <dd class="admin-note-text">{{ admin_note if admin_note else 'یادداشتی ثبت نشده است.' }}</dd>
+      </div>
+    </dl>
+
+    <form
+      method="post"
+      action="/admin/subscriptions/requests/{{ sub_req.id }}/{{ 'approve' if decision == 'approve' else 'reject' }}"
+      class="confirm-actions"
+    >
+      <input type="hidden" name="csrf" value="{{ csrf }}">
+      <input type="hidden" name="next" value="{{ next_path }}">
+      <input type="hidden" name="admin_note" value="{{ admin_note }}">
+      {% if decision == 'approve' %}
+      <input type="hidden" name="duration_days" value="{{ duration_days }}">
+      {% endif %}
+      <a class="btn ghost" href="/admin/subscriptions/requests/{{ sub_req.id }}">{{ icon('arrow-right') }}<span>انصراف و بازگشت</span></a>
+      <button class="btn {{ '' if decision == 'approve' else 'danger-btn' }}" type="submit">
+        {{ icon('check' if decision == 'approve' else 'alert') }}
+        <span>{{ 'تأیید نهایی و فعال‌سازی حرفه‌ای' if decision == 'approve' else 'تأیید نهایی رد درخواست' }}</span>
+      </button>
+    </form>
+  </div>
+</section>
+{% endblock %}

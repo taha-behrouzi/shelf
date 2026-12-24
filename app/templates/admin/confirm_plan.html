@@ -1,0 +1,73 @@
+{% extends 'base.html' %}
+{% from '_icons.html' import icon %}
+{% block title %}تأیید تغییر پلن {{ store.name }} | مدیریت شلف{% endblock %}
+{% block content %}
+{% set active_tab = 'stores' %}
+<section class="section admin-section confirm-section">
+  <div class="form-header">
+    <a class="back-link" href="/admin/stores/{{ store.id }}">{{ icon('arrow-right') }}<span>بازگشت به فروشگاه</span></a>
+    <span class="eyebrow">{{ icon('shield') }} تأیید اقدام مدیریتی</span>
+    <h1>تأیید تغییر پلن فروشگاه</h1>
+    <p class="page-lead">این تغییر هنوز اعمال نشده است. جزئیات را بررسی کنید و برای ثبت نهایی تأیید کنید.</p>
+  </div>
+
+  {% include 'admin/_tabs.html' %}
+
+  <div class="form-card narrow-form confirm-card">
+    <div class="admin-warning-note">
+      {{ icon('alert') }}
+      <span>
+        تغییر پلن بلافاصله روی محدودیت محصولات و دسترسی فروشگاه اعمال می‌شود.
+        {% if change.plan == 'free' %}
+        با تغییر به پلن رایگان، اشتراک حرفه‌ای فعال پایان می‌یابد و فروشگاه به سقف ۱۰ محصول فعال محدود می‌شود؛ محصولات حذف نمی‌شوند.
+        {% else %}
+        پلن حرفه‌ای فعال یا تمدید می‌شود و محدودیت محصولات فعال برداشته می‌شود. تاریخ پایان اشتراک فعال هرگز کوتاه‌تر نمی‌شود.
+        {% endif %}
+      </span>
+    </div>
+
+    <dl class="admin-dl confirm-dl">
+      <div><dt>فروشگاه</dt><dd>{{ store.name }} · <code dir="ltr">{{ store.slug }}</code></dd></div>
+      <div><dt>مالک</dt><dd>{{ store.owner.full_name }} · <bdi dir="ltr">{{ store.owner.instagram_handle or store.owner.email or '—' }}</bdi></dd></div>
+      <div><dt>پلن جدید</dt><dd><span class="badge {{ 'badge-pro' if change.plan == 'pro' else 'badge-free' }}">{{ 'حرفه‌ای' if change.plan == 'pro' else 'رایگان' }}</span></dd></div>
+      {% if change.plan == 'free' %}
+      <div><dt>وضعیت فعلی</dt><dd>{{ 'حرفه‌ای فعال' if preview.current_is_pro else 'رایگان' }}</dd></div>
+      <div><dt>نتیجه</dt><dd>پایان اشتراک فعال و فعال‌سازی پلن رایگان؛ محصولات و اطلاعات فروشگاه حفظ می‌شوند.</dd></div>
+      {% else %}
+      <div>
+        <dt>نحوه محاسبه دوره</dt>
+        <dd>
+          {% if change.duration_days is not none %}
+          {{ change.duration_days }} روز — {{ preview.base_note }}
+          {% else %}
+          تاریخ پایان دستی — {{ preview.base_note }}
+          {% endif %}
+        </dd>
+      </div>
+      {% if preview.old_end %}
+      <div><dt>پایان فعلی (UTC)</dt><dd dir="ltr">{{ preview.old_end.strftime('%Y-%m-%d %H:%M') }}</dd></div>
+      {% endif %}
+      <div>
+        <dt>پایان جدید (UTC)</dt>
+        <dd dir="ltr">
+          {% if preview.unlimited %}نامحدود{% elif preview.new_end %}{{ preview.new_end.strftime('%Y-%m-%d %H:%M') }}{% else %}—{% endif %}
+        </dd>
+      </div>
+      {% endif %}
+    </dl>
+
+    <form method="post" action="/admin/stores/{{ store.id }}/plan" class="confirm-actions">
+      <input type="hidden" name="csrf" value="{{ csrf }}">
+      <input type="hidden" name="next" value="{{ next_path }}">
+      <input type="hidden" name="plan" value="{{ change.plan }}">
+      {% if change.duration_days is not none %}
+      <input type="hidden" name="duration_days" value="{{ change.duration_days }}">
+      {% else %}
+      <input type="hidden" name="ends_at" value="{{ ends_at_value }}">
+      {% endif %}
+      <a class="btn ghost" href="/admin/stores/{{ store.id }}">{{ icon('arrow-right') }}<span>انصراف و بازگشت</span></a>
+      <button class="btn" type="submit">{{ icon('check') }}<span>تأیید و ثبت تغییر پلن</span></button>
+    </form>
+  </div>
+</section>
+{% endblock %}

@@ -19,6 +19,8 @@
 
   <div class="badge-row detail-badges">
     <span class="badge {{ 'badge-pro' if is_pro else 'badge-free' }}">{{ 'حرفه‌ای' if is_pro else 'رایگان' }}</span>
+    {% if expired_pro %}<span class="badge badge-disabled">حرفه‌ای منقضی‌شده</span>{% endif %}
+    {% if requests|selectattr('status', 'equalto', 'pending')|list %}<span class="badge badge-warning">درخواست اشتراک در انتظار بررسی</span>{% endif %}
     <span class="badge {{ 'badge-public' if public else 'badge-hidden' }}">{{ 'عمومی' if public else 'پنهان' }}</span>
     {% if not onboarded %}<span class="badge badge-warning">در انتظار تکمیل راه‌اندازی</span>{% endif %}
     {% if onboarded and not published %}<span class="badge badge-warning">انتشار توسط فروشنده متوقف شده</span>{% endif %}
@@ -39,8 +41,8 @@
     </div>
     <div class="kpi-card">
       <span class="kpi-label">{{ icon('spark') }} پلن فعلی</span>
-      <b class="kpi-value kpi-value-text">{{ 'حرفه‌ای' if is_pro else 'رایگان' }}</b>
-      <span class="kpi-note">{% if is_pro %}پایان: <bdi dir="ltr">{{ ends_label }}</bdi>{% else %}تا ۱۰ محصول فعال{% endif %}</span>
+      <b class="kpi-value kpi-value-text">{{ 'حرفه‌ای' if is_pro else ('رایگان (منقضی)' if expired_pro else 'رایگان') }}</b>
+      <span class="kpi-note">{% if is_pro %}پایان: <bdi dir="ltr">{{ ends_label }}</bdi>{% if remaining_days is not none %} · {{ remaining_days }} روز باقی‌مانده{% endif %}{% elif expired_pro %}پایان قبلی: <bdi dir="ltr">{{ expired_end_label or '—' }}</bdi>{% else %}تا ۱۰ محصول فعال{% endif %}</span>
     </div>
     <div class="kpi-card">
       <span class="kpi-label">{{ icon('user') }} مالک فروشگاه</span>
@@ -54,22 +56,85 @@
       <section class="admin-panel">
         <div class="admin-panel-head">
           <h2>{{ icon('spark') }} مدیریت پلن</h2>
+          <span class="badge {{ 'badge-pro' if is_pro else 'badge-free' }}">{{ 'حرفه‌ای' if is_pro else 'رایگان' }}</span>
         </div>
-        <form method="post" action="/admin/stores/{{ store.id }}/plan">
+        <div class="subscription-admin-summary">
+          <span>وضعیت فعلی</span>
+          <b>{{ 'حرفه‌ای فعال' if is_pro else ('حرفه‌ای منقضی‌شده' if expired_pro else 'رایگان فعال') }}</b>
+          <small>
+            {% if is_pro and current_sub %}
+            شروع: <bdi dir="ltr">{{ current_sub.starts_at.strftime('%Y-%m-%d %H:%M') if current_sub.starts_at else '—' }}</bdi>
+            · پایان: <bdi dir="ltr">{{ ends_label or 'نامحدود' }}</bdi>
+            {% elif expired_pro and last_pro_sub %}
+            اشتراک حرفه‌ای در <bdi dir="ltr">{{ expired_end_label or '—' }}</bdi> منقضی شده و فروشگاه روی پلن رایگان است.
+            {% else %}
+            محدودیت پلن رایگان: ۱۰ محصول فعال؛ مصرف فعلی: {{ active_products }} محصول.
+            {% endif %}
+          </small>
+        </div>
+
+        <form method="post" action="/admin/stores/{{ store.id }}/plan/confirm">
           <input type="hidden" name="csrf" value="{{ csrf }}">
           <input type="hidden" name="next" value="/admin/stores/{{ store.id }}">
           <div class="form-grid">
-            <label class="field"><span>پلن</span><select name="plan">
+            <label class="field"><span>پلن جدید</span><select name="plan">
               <option value="free" {% if not is_pro %}selected{% endif %}>رایگان</option>
               <option value="pro" {% if is_pro %}selected{% endif %}>حرفه‌ای</option>
             </select></label>
-            <label class="field"><span>پایان حرفه‌ای (UTC)</span><input name="ends_at" type="datetime-local" value="{{ ends_input }}" required></label>
+            <label class="field"><span>پایان حرفه‌ای (UTC)</span><input name="ends_at" type="datetime-local" value="{{ ends_input }}"></label>
           </div>
           <div class="form-actions admin-actions">
-            <button class="btn small" type="submit">{{ icon('check') }}<span>ثبت پلن</span></button>
+            <button class="btn small" type="submit">{{ icon('check') }}<span>مرور و ثبت پلن</span></button>
           </div>
         </form>
-        <p class="panel-note form-note">برای پلن رایگان، مقدار تاریخ پایان نادیده گرفته می‌شود. زمان‌ها به وقت UTC هستند.</p>
+        <p class="panel-note form-note">برای پلن رایگان، تاریخ پایان نادیده گرفته می‌شود. برای پلن حرفه‌ای، تعیین تاریخ پایان الزامی است؛ تاریخ پایان جدید برای اشتراک فعال نمی‌تواند زودتر از پایان فعلی باشد و زمان‌ها به وقت UTC هستند.</p>
+
+        <div class="subscription-extend-box">
+          <h3>{{ icon('refresh') }} تمدید سریع حرفه‌ای</h3>
+          <p class="panel-note">تمدید از تاریخ پایان اشتراک فعال محاسبه می‌شود؛ اگر اشتراک حرفه‌ای فعال یا منقضی نباشد، دوره جدید از زمان تأیید شروع می‌شود.</p>
+          <form method="post" action="/admin/stores/{{ store.id }}/plan/confirm">
+            <input type="hidden" name="csrf" value="{{ csrf }}">
+            <input type="hidden" name="next" value="/admin/stores/{{ store.id }}">
+            <input type="hidden" name="plan" value="pro">
+            <div class="form-grid subscription-extend-grid">
+              <label class="field"><span>مدت تمدید (روز)</span><select name="duration_days">
+                <option value="30">۳۰ روز</option>
+                <option value="60">۶۰ روز</option>
+                <option value="90">۹۰ روز</option>
+                <option value="180">۱۸۰ روز</option>
+                <option value="365">۳۶۵ روز</option>
+              </select></label>
+              <div class="form-actions admin-actions subscription-extend-submit">
+                <button class="btn ghost small" type="submit">{{ icon('refresh') }}<span>مرور و تمدید</span></button>
+              </div>
+            </div>
+          </form>
+        </div>
+      </section>
+
+      <section class="admin-panel">
+        <div class="admin-panel-head">
+          <h2>{{ icon('spark') }} درخواست‌های اشتراک</h2>
+          <a class="link-arrow" href="/admin/subscriptions?q={{ (store.slug or store.name)|urlencode }}"><span>همه درخواست‌ها</span>{{ icon('arrow-left') }}</a>
+        </div>
+        {% if requests %}
+        <ul class="admin-list">
+          {% for r in requests %}
+          <li class="admin-list-item">
+            <div class="admin-list-main">
+              <b><a class="table-link" href="/admin/subscriptions/requests/{{ r.id }}">درخواست #{{ r.id }} · {{ subscription_request_kind_labels.get(r.kind, r.kind) }}</a></b>
+              <small>
+                ثبت: <bdi dir="ltr">{{ r.created_at.strftime('%Y-%m-%d %H:%M') if r.created_at else '—' }}</bdi>
+                {% if r.reviewed_at %} · بررسی: <bdi dir="ltr">{{ r.reviewed_at.strftime('%Y-%m-%d %H:%M') }}</bdi>{% endif %}
+              </small>
+            </div>
+            <span class="badge {{ subscription_request_status_classes.get(r.status, 'badge-hidden') }}">{{ subscription_request_status_labels.get(r.status, r.status) }}</span>
+          </li>
+          {% endfor %}
+        </ul>
+        {% else %}
+        <p class="muted panel-empty">این فروشگاه هنوز درخواست اشتراکی ثبت نکرده است.</p>
+        {% endif %}
       </section>
 
       <section class="admin-panel">

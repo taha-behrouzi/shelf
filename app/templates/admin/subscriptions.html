@@ -1,0 +1,178 @@
+{% extends 'base.html' %}
+{% from '_icons.html' import icon %}
+{% block title %}اشتراک‌ها | مدیریت شلف{% endblock %}
+{% block content %}
+{% set active_tab = 'subscriptions' %}
+<section class="section admin-section">
+  <div class="page-head admin-page-head">
+    <div>
+      <span class="eyebrow">{{ icon('spark') }} مدیریت داخلی</span>
+      <h1>اشتراک‌ها</h1>
+      <p class="page-lead">درخواست‌های ارتقا و تمدید حرفه‌ای را بررسی کن، وضعیت فروشگاه‌های منقضی‌شده را ببین و برای هماهنگی پرداخت دستی تصمیم بگیر.</p>
+    </div>
+    <div class="actions admin-head-actions">
+      <a class="btn ghost small" href="/admin/subscriptions">{{ icon('filter') }}<span>پاک کردن فیلترها</span></a>
+    </div>
+  </div>
+
+  {% include 'admin/_tabs.html' %}
+
+  <div class="kpi-grid kpi-grid-4">
+    <a class="kpi-card" href="/admin/subscriptions?status=pending">
+      <span class="kpi-label">{{ icon('clock') }} در انتظار بررسی</span>
+      <b class="kpi-value">{{ status_counts.get('pending', 0) }}</b>
+      <span class="kpi-note">درخواست‌های باز نیازمند تصمیم مدیریت</span>
+    </a>
+    <a class="kpi-card" href="/admin/subscriptions?status=approved">
+      <span class="kpi-label">{{ icon('check') }} تأییدشده</span>
+      <b class="kpi-value">{{ status_counts.get('approved', 0) }}</b>
+      <span class="kpi-note">پلن حرفه‌ای فعال یا تمدید شده است</span>
+    </a>
+    <a class="kpi-card" href="/admin/subscriptions?status=rejected">
+      <span class="kpi-label">{{ icon('alert') }} رد یا لغوشده</span>
+      <b class="kpi-value">{{ status_counts.get('rejected', 0) + status_counts.get('cancelled', 0) }}</b>
+      <span class="kpi-note">{{ status_counts.get('rejected', 0) }} ردشده · {{ status_counts.get('cancelled', 0) }} لغوشده توسط فروشنده</span>
+    </a>
+    <a class="kpi-card" href="/admin/stores?plan=expired">
+      <span class="kpi-label">{{ icon('clock') }} حرفه‌ای منقضی‌شده</span>
+      <b class="kpi-value">{{ expired_count }}</b>
+      <span class="kpi-note">فروشگاه‌های بازگشته به محدودیت پلن رایگان</span>
+    </a>
+  </div>
+
+  <form class="admin-filters" method="get" action="/admin/subscriptions">
+    <div class="filter-field filter-search">
+      <label for="q">جست‌وجو</label>
+      <div class="input-icon">
+        {{ icon('search') }}
+        <input id="q" name="q" value="{{ q }}" placeholder="نام فروشگاه، نشانی، مالک یا ایمیل...">
+      </div>
+    </div>
+    <div class="filter-field">
+      <label for="status">وضعیت</label>
+      <select id="status" name="status">
+        <option value="">همه وضعیت‌ها</option>
+        <option value="pending" {% if status == 'pending' %}selected{% endif %}>در انتظار بررسی</option>
+        <option value="approved" {% if status == 'approved' %}selected{% endif %}>تأییدشده</option>
+        <option value="rejected" {% if status == 'rejected' %}selected{% endif %}>ردشده</option>
+        <option value="cancelled" {% if status == 'cancelled' %}selected{% endif %}>لغوشده</option>
+      </select>
+    </div>
+    <div class="filter-field">
+      <label for="kind">نوع درخواست</label>
+      <select id="kind" name="kind">
+        <option value="">همه انواع</option>
+        <option value="upgrade" {% if kind == 'upgrade' %}selected{% endif %}>ارتقا به حرفه‌ای</option>
+        <option value="renewal" {% if kind == 'renewal' %}selected{% endif %}>تمدید حرفه‌ای</option>
+      </select>
+    </div>
+    <div class="filter-submit">
+      <button class="btn" type="submit">{{ icon('filter') }}<span>اعمال فیلتر</span></button>
+    </div>
+  </form>
+
+  <div class="results-bar">
+    <span class="eyebrow">درخواست‌ها</span>
+    <span class="result-query">{{ total }} درخواست</span>
+  </div>
+
+  {% if items %}
+  <div class="admin-table-wrap">
+    <table class="admin-table">
+      <thead>
+        <tr>
+          <th>درخواست</th>
+          <th>فروشگاه و فروشنده</th>
+          <th>نوع</th>
+          <th>پلن درخواستی</th>
+          <th>تاریخ ثبت</th>
+          <th>وضعیت</th>
+          <th>تاریخ بررسی</th>
+          <th>عملیات</th>
+        </tr>
+      </thead>
+      <tbody>
+        {% for item in items %}
+        {% set r = item.req %}
+        <tr>
+          <td><bdi dir="ltr">#{{ r.id }}</bdi></td>
+          <td>
+            <a class="table-link" href="/admin/stores/{{ item.store.id }}">{{ item.store.name }}</a>
+            <span class="cell-sub"><code dir="ltr">{{ item.store.slug }}</code> · <bdi dir="ltr">{{ item.owner.instagram_handle or item.owner.email or '—' }}</bdi></span>
+          </td>
+          <td>{{ subscription_request_kind_labels.get(r.kind, r.kind) }}</td>
+          <td>{{ 'حرفه‌ای' if r.plan == 'pro' else 'رایگان' }}</td>
+          <td><bdi dir="ltr">{{ r.created_at.strftime('%Y-%m-%d %H:%M') if r.created_at else '—' }}</bdi></td>
+          <td>
+            <span class="badge {{ subscription_request_status_classes.get(r.status, 'badge-hidden') }}">{{ subscription_request_status_labels.get(r.status, r.status) }}</span>
+          </td>
+          <td><bdi dir="ltr">{{ r.reviewed_at.strftime('%Y-%m-%d %H:%M') if r.reviewed_at else '—' }}</bdi></td>
+          <td>
+            <a class="link-arrow" href="/admin/subscriptions/requests/{{ r.id }}"><span>{{ 'بررسی درخواست' if r.status == 'pending' else 'مشاهده جزئیات' }}</span>{{ icon('arrow-left') }}</a>
+          </td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  {% else %}
+  <div class="empty-state admin-empty">
+    {{ icon('spark') }}
+    <p>درخواست اشتراکی با این فیلترها پیدا نشد.</p>
+    <a class="btn ghost small" href="/admin/subscriptions">{{ icon('filter') }}<span>پاک کردن فیلترها</span></a>
+  </div>
+  {% endif %}
+
+  {% if pages > 1 %}
+  <nav class="pagination" aria-label="صفحه‌بندی">
+    {% for n in range(1, pages + 1) %}
+      <a href="?{{ pagination_query }}{% if pagination_query %}&{% endif %}page_num={{ n }}" {% if n == page_num %}aria-current="page"{% endif %}>{{ n }}</a>
+    {% endfor %}
+  </nav>
+  {% endif %}
+
+  <section class="admin-panel subscription-expired-panel">
+    <div class="admin-panel-head">
+      <h2>{{ icon('clock') }} فروشگاه‌های با اشتراک حرفه‌ای منقضی‌شده</h2>
+      <div class="admin-card-links">
+        <span class="eyebrow">{{ expired_count }} فروشگاه</span>
+        <a class="link-arrow" href="/admin/stores?plan=expired"><span>مشاهده در فروشگاه‌ها</span>{{ icon('arrow-left') }}</a>
+      </div>
+    </div>
+    {% if expired_stores %}
+    <div class="admin-table-wrap">
+      <table class="admin-table">
+        <thead>
+          <tr>
+            <th>فروشگاه</th>
+            <th>مالک</th>
+            <th>پایان اشتراک حرفه‌ای (UTC)</th>
+            <th>وضعیت فعلی</th>
+            <th>عملیات</th>
+          </tr>
+        </thead>
+        <tbody>
+          {% for item in expired_stores %}
+          <tr>
+            <td>
+              <a class="table-link" href="/admin/stores/{{ item.store.id }}">{{ item.store.name }}</a>
+              <span class="cell-sub"><code dir="ltr">{{ item.store.slug }}</code></span>
+            </td>
+            <td>
+              {{ item.owner.full_name }}
+              <span class="cell-sub"><bdi dir="ltr">{{ item.owner.instagram_handle or item.owner.email or '—' }}</bdi></span>
+            </td>
+            <td><bdi dir="ltr">{{ item.ended_at.strftime('%Y-%m-%d %H:%M') if item.ended_at else '—' }}</bdi></td>
+            <td><span class="badge badge-free">رایگان</span></td>
+            <td><a class="link-arrow" href="/admin/stores/{{ item.store.id }}"><span>مدیریت فروشگاه</span>{{ icon('arrow-left') }}</a></td>
+          </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+    {% else %}
+    <p class="muted panel-empty">در حال حاضر فروشگاهی با اشتراک حرفه‌ای منقضی‌شده وجود ندارد.</p>
+    {% endif %}
+  </section>
+</section>
+{% endblock %}

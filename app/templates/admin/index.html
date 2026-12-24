@@ -12,6 +12,7 @@
     </div>
     <div class="actions admin-head-actions">
       <a class="btn small" href="/admin/stores">{{ icon('store') }}<span>مدیریت فروشگاه‌ها</span></a>
+      <a class="btn ghost small" href="/admin/subscriptions">{{ icon('spark') }}<span>اشتراک‌ها</span></a>
       <a class="btn ghost small" href="/admin/users">{{ icon('user') }}<span>کاربران</span></a>
     </div>
   </div>
@@ -33,6 +34,16 @@
       <span class="kpi-label">{{ icon('spark') }} اشتراک حرفه‌ای فعال</span>
       <b class="kpi-value">{{ stats.active_pro }}</b>
       <span class="kpi-note">{{ stats.free_stores }} فروشگاه رایگان یا بدون پلن فعال</span>
+    </a>
+    <a class="kpi-card" href="/admin/stores?plan=expired">
+      <span class="kpi-label">{{ icon('clock') }} حرفه‌ای منقضی‌شده</span>
+      <b class="kpi-value">{{ stats.expired_pro }}</b>
+      <span class="kpi-note">فروشگاه‌هایی که اشتراک حرفه‌ای آن‌ها پایان یافته است</span>
+    </a>
+    <a class="kpi-card" href="/admin/subscriptions?status=pending">
+      <span class="kpi-label">{{ icon('spark') }} درخواست‌های اشتراک</span>
+      <b class="kpi-value">{{ stats.pending_subscription_requests }}</b>
+      <span class="kpi-note">درخواست در انتظار بررسی مدیریت</span>
     </a>
     <a class="kpi-card" href="/catalog">
       <span class="kpi-label">{{ icon('package') }} محصولات فعال</span>

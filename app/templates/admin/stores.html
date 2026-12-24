@@ -29,8 +29,9 @@
       <label for="plan">پلن</label>
       <select id="plan" name="plan">
         <option value="">همه پلن‌ها</option>
-        <option value="pro" {% if plan == 'pro' %}selected{% endif %}>حرفه‌ای</option>
+        <option value="pro" {% if plan == 'pro' %}selected{% endif %}>حرفه‌ای فعال</option>
         <option value="free" {% if plan == 'free' %}selected{% endif %}>رایگان</option>
+        <option value="expired" {% if plan == 'expired' %}selected{% endif %}>حرفه‌ای منقضی‌شده</option>
       </select>
     </div>
     <div class="filter-field">
@@ -74,6 +75,7 @@
         </div>
         <div class="badge-row">
           <span class="badge {{ 'badge-pro' if c.pro else 'badge-free' }}">{{ 'حرفه‌ای' if c.pro else 'رایگان' }}</span>
+          {% if c.expired_pro %}<span class="badge badge-disabled">حرفه‌ای منقضی‌شده</span>{% endif %}
           <span class="badge {{ 'badge-public' if c.public else 'badge-hidden' }}">{{ 'عمومی' if c.public else 'پنهان' }}</span>
           {% if not c.owner_active %}<span class="badge badge-disabled">کاربر غیرفعال</span>{% endif %}
           {% if c.onboarded and not c.published %}<span class="badge badge-warning">توقف انتشار</span>{% endif %}
@@ -95,7 +97,7 @@
         </div>
       </div>
 
-      <form class="admin-form" method="post" action="/admin/stores/{{ s.id }}/plan">
+      <form class="admin-form" method="post" action="/admin/stores/{{ s.id }}/plan/confirm">
         <input type="hidden" name="csrf" value="{{ csrf }}">
         <input type="hidden" name="next" value="/admin/stores">
         <div class="form-grid">
@@ -103,10 +105,10 @@
             <option value="free" {% if not c.pro %}selected{% endif %}>رایگان</option>
             <option value="pro" {% if c.pro %}selected{% endif %}>حرفه‌ای</option>
           </select></label>
-          <label class="field"><span>پایان حرفه‌ای (UTC)</span><input name="ends_at" type="datetime-local" value="{{ c.ends_input }}" required></label>
+          <label class="field"><span>پایان حرفه‌ای (UTC)</span><input name="ends_at" type="datetime-local" value="{{ c.ends_input }}"></label>
         </div>
         <div class="form-actions admin-actions">
-          <button class="btn small" type="submit">{{ icon('spark') }}<span>ثبت پلن</span></button>
+          <button class="btn small" type="submit">{{ icon('spark') }}<span>مرور و ثبت پلن</span></button>
         </div>
       </form>
 

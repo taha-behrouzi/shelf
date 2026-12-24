@@ -1,21 +1,22 @@
 from datetime import datetime, timedelta, timezone
 from pathlib import Path as FilePath
 from urllib.parse import urlsplit, urlencode
-import re, secrets, hashlib, io, os, logging, time, warnings, ipaddress
+import re, secrets, hashlib, io, os, logging, time, warnings, ipaddress, math
 from fastapi import FastAPI, Request, Depends, Form, UploadFile, File, HTTPException, Path
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import HTMLResponse, RedirectResponse, FileResponse, JSONResponse, PlainTextResponse
 from starlette.concurrency import run_in_threadpool
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
-from sqlalchemy.orm import Session, joinedload
-from sqlalchemy import select, func, or_, and_, delete, update
+from sqlalchemy.orm import Session, joinedload, aliased
+from sqlalchemy import select, func, or_, and_, delete, update, case, exists
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.exc import IntegrityError
 from PIL import Image, ImageOps, UnidentifiedImageError
 from app.db import get_db, engine, SessionLocal
 from app.models import (
-    User, Store, Product, ProductImage, Category, Inquiry, Subscription, AuthSession, AuditLog, RateLimitBucket
+    User, Store, Product, ProductImage, Category, Inquiry, Subscription, SubscriptionRequest,
+    AuthSession, AuditLog, RateLimitBucket
 )
 from app.security import (
     hash_password, verify_password, token, digest, csrf_hash, csrf_valid,
@@ -94,8 +95,16 @@ app.add_middleware(BodySizeLimitMiddleware, max_bytes=MAX_REQUEST_BYTES)
 def valid_category_id(value: int) -> bool:
     return 1 <= value <= CATEGORY_ID_MAX
 
+FREE_PRODUCT_LIMIT = 10
+PRO_DEFAULT_DURATION_DAYS = 30
+MAX_SUBSCRIPTION_DURATION_DAYS = 3650
+MAX_SUBSCRIPTION_NOTE_LENGTH = 1000
 ADMIN_NOTICES = {
     "plan": "پلن فروشگاه به‌روزرسانی شد.",
+    "extended": "اشتراک حرفه‌ای فروشگاه تمدید شد.",
+    "request_approved": "درخواست اشتراک تأیید شد و پلن حرفه‌ای فعال یا تمدید شد.",
+    "request_rejected": "درخواست اشتراک رد شد؛ پلن فعلی فروشگاه تغییری نکرد.",
+    "request_noted": "یادداشت درخواست اشتراک ذخیره شد.",
     "visibility": "وضعیت نمایش فروشگاه تغییر کرد.",
     "user_disabled": "حساب فروشنده غیرفعال شد، نشست‌هایش بسته شد و فروشگاهش از دسترس عمومی خارج شد.",
     "user_enabled": "حساب فروشنده فعال شد. برای نمایش دوباره فروشگاه، وضعیت نمایش را تغییر دهید.",
@@ -118,14 +127,38 @@ SELLER_NOTICES = {
     "image_replaced": "تصویر محصول جایگزین شد.",
     "image_removed": "تصویر محصول حذف شد.",
     "image_reordered": "ترتیب تصاویر محصول به‌روزرسانی شد.",
+    "subscription_requested": "درخواست اشتراک ثبت شد و در انتظار بررسی مدیریت است.",
+    "subscription_cancelled": "درخواست در انتظار اشتراک لغو شد.",
 }
 AUDIT_LABELS = {
     "subscription.changed": "تغییر پلن اشتراک",
+    "subscription.requested": "ثبت درخواست اشتراک",
+    "subscription.request_cancelled": "لغو درخواست اشتراک",
+    "subscription.request_approved": "تأیید درخواست اشتراک",
+    "subscription.request_rejected": "رد درخواست اشتراک",
+    "subscription.request_noted": "یادداشت درخواست اشتراک",
+    "subscription.extended": "تمدید دستی اشتراک",
     "store.visibility_changed": "تغییر نمایش فروشگاه",
     "user.deactivated": "غیرفعال‌سازی کاربر",
     "user.activated": "فعال‌سازی کاربر",
     "admin.password_changed": "تغییر رمز مدیر",
     "seller.password_changed": "تغییر رمز فروشنده",
+}
+SUBSCRIPTION_REQUEST_STATUS_LABELS = {
+    "pending": "در انتظار بررسی",
+    "approved": "تأییدشده",
+    "rejected": "ردشده",
+    "cancelled": "لغوشده",
+}
+SUBSCRIPTION_REQUEST_STATUS_CLASSES = {
+    "pending": "badge-warning",
+    "approved": "badge-active",
+    "rejected": "badge-disabled",
+    "cancelled": "badge-hidden",
+}
+SUBSCRIPTION_REQUEST_KIND_LABELS = {
+    "upgrade": "ارتقا به حرفه‌ای",
+    "renewal": "تمدید حرفه‌ای",
 }
 PHONE_RE = re.compile(r"^[0-9+\-\s()]{3,30}$")
 EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
@@ -205,10 +238,14 @@ def normalize_contact(phone: str, email: str, instagram: str, telegram: str, web
 
 def admin_next(raw: str, fallback: str = "/admin") -> str:
     path = (raw or "").strip()
-    if len(path) > 40:
+    if len(path) > 80:
         return fallback
-    allowed = {"/admin", "/admin/stores", "/admin/users", "/admin/audit", "/admin/account"}
-    if path in allowed or re.fullmatch(r"/admin/stores/[1-9]\d{0,18}", path):
+    allowed = {"/admin", "/admin/stores", "/admin/users", "/admin/audit", "/admin/account", "/admin/subscriptions"}
+    if (
+        path in allowed
+        or re.fullmatch(r"/admin/stores/[1-9]\d{0,18}", path)
+        or re.fullmatch(r"/admin/subscriptions/requests/[1-9]\d{0,18}", path)
+    ):
         return path
     return fallback
 
@@ -223,6 +260,33 @@ def subscription_is_pro(sub: Subscription | None, now: datetime | None = None) -
     if sub.ends_at is None:
         return True
     return as_utc(sub.ends_at) > (now or datetime.now(timezone.utc))
+
+
+def effective_plan(sub: Subscription | None, now: datetime | None = None) -> str:
+    return "pro" if subscription_is_pro(sub, now) else "free"
+
+
+def active_product_count(db: Session, store_id: int) -> int:
+    return db.scalar(
+        select(func.count(Product.id)).where(
+            Product.store_id == store_id, Product.is_active == True, Product.status != "archived"
+        )
+    ) or 0
+
+
+def remaining_subscription_days(sub: Subscription | None, now: datetime | None = None) -> int | None:
+    now = now or datetime.now(timezone.utc)
+    if sub is None or sub.ends_at is None or not subscription_is_pro(sub, now):
+        return None
+    seconds = (as_utc(sub.ends_at) - now).total_seconds()
+    return max(0, math.ceil(seconds / 86400))
+
+
+def normalize_subscription_note(value: str) -> str | None:
+    note = (value or "").strip()
+    if len(note) > MAX_SUBSCRIPTION_NOTE_LENGTH:
+        raise ValueError("یادداشت مدیریت حداکثر ۱۰۰۰ کاراکتر است.")
+    return note or None
 
 
 def ends_at_input(sub: Subscription | None, now: datetime) -> str:
@@ -452,6 +516,10 @@ def ctx(request, **kw):
         "public_base_url": settings.public_base_url.rstrip("/"),
         "product_status_labels": PRODUCT_STATUS_LABELS,
         "product_status_classes": PRODUCT_STATUS_CLASSES,
+        "subscription_request_status_labels": SUBSCRIPTION_REQUEST_STATUS_LABELS,
+        "subscription_request_status_classes": SUBSCRIPTION_REQUEST_STATUS_CLASSES,
+        "subscription_request_kind_labels": SUBSCRIPTION_REQUEST_KIND_LABELS,
+        "free_product_limit": FREE_PRODUCT_LIMIT,
         **kw,
     }
 
@@ -534,24 +602,227 @@ def active_subscription(db, store, commit=True):
     now = datetime.now(timezone.utc)
     sub = db.scalar(
         select(Subscription).where(Subscription.store_id == store.id, Subscription.status == "active")
-        .order_by(Subscription.id.desc())
+        .order_by(Subscription.id.desc()).with_for_update()
     )
-    changed = False
     if sub and sub.plan == "pro" and sub.ends_at and as_utc(sub.ends_at) <= now:
         sub.status = "expired"
         db.flush()
-        sub = Subscription(store_id=store.id, plan="free", status="active", starts_at=now, product_limit=10)
+        sub = Subscription(
+            store_id=store.id, plan="free", status="active", starts_at=now,
+            product_limit=FREE_PRODUCT_LIMIT,
+        )
         db.add(sub)
         db.flush()
-        changed = True
+        db.add(AuditLog(
+            actor_user_id=None, action="subscription.changed",
+            entity_type="store", entity_id=str(store.id),
+        ))
     elif not sub:
-        sub = Subscription(store_id=store.id, plan="free", status="active", starts_at=now, product_limit=10)
+        sub = Subscription(
+            store_id=store.id, plan="free", status="active", starts_at=now,
+            product_limit=FREE_PRODUCT_LIMIT,
+        )
         db.add(sub)
         db.flush()
-        changed = True
     if commit:
         db.commit()
     return sub
+
+
+def apply_pro_subscription(db, store, *, duration_days=None, ends_at=None, now=None):
+    """Activate or extend Pro under the store lock; never shorten an active Pro period."""
+    db.scalar(select(Store.id).where(Store.id == store.id).with_for_update())
+    now = now or datetime.now(timezone.utc)
+    current = db.scalar(
+        select(Subscription).where(
+            Subscription.store_id == store.id, Subscription.status == "active"
+        ).order_by(Subscription.id.desc()).with_for_update()
+    )
+    expired_active = bool(
+        current is not None and current.plan == "pro" and current.ends_at is not None
+        and as_utc(current.ends_at) <= now
+    )
+    effective_current = None if expired_active else current
+
+    if effective_current is not None and subscription_is_pro(effective_current, now):
+        old_end = as_utc(effective_current.ends_at) if effective_current.ends_at is not None else None
+        if old_end is None:
+            new_end = None
+        elif duration_days is not None:
+            if not 1 <= duration_days <= MAX_SUBSCRIPTION_DURATION_DAYS:
+                raise ValueError("مدت اشتراک معتبر نیست.")
+            try:
+                new_end = old_end + timedelta(days=duration_days)
+            except OverflowError:
+                raise ValueError("تاریخ پایان اشتراک معتبر نیست.")
+        elif ends_at is not None:
+            if ends_at < old_end:
+                raise ValueError("تاریخ پایان جدید نمی‌تواند زودتر از پایان اشتراک فعال باشد.")
+            new_end = ends_at
+        else:
+            raise ValueError("مدت یا تاریخ پایان اشتراک مشخص نشده است.")
+    else:
+        if duration_days is not None:
+            if not 1 <= duration_days <= MAX_SUBSCRIPTION_DURATION_DAYS:
+                raise ValueError("مدت اشتراک معتبر نیست.")
+            new_end = now + timedelta(days=duration_days)
+        elif ends_at is not None:
+            if ends_at <= now:
+                raise ValueError("تاریخ پایان اشتراک باید در آینده باشد.")
+            new_end = ends_at
+        else:
+            raise ValueError("مدت یا تاریخ پایان اشتراک مشخص نشده است.")
+
+    if current is not None:
+        current.status = "expired"
+        db.flush()
+    new_sub = Subscription(
+        store_id=store.id, plan="pro", status="active", starts_at=now,
+        ends_at=new_end, product_limit=None,
+    )
+    db.add(new_sub)
+    db.flush()
+    return new_sub
+
+
+def apply_free_subscription(db, store, now=None):
+    """Switch a store back to the Free plan under the store lock."""
+    db.scalar(select(Store.id).where(Store.id == store.id).with_for_update())
+    now = now or datetime.now(timezone.utc)
+    current = db.scalar(
+        select(Subscription).where(
+            Subscription.store_id == store.id, Subscription.status == "active"
+        ).order_by(Subscription.id.desc()).with_for_update()
+    )
+    if current is not None:
+        current.status = "expired"
+        db.flush()
+    new_sub = Subscription(
+        store_id=store.id, plan="free", status="active", starts_at=now,
+        ends_at=None, product_limit=FREE_PRODUCT_LIMIT,
+    )
+    db.add(new_sub)
+    db.flush()
+    return new_sub
+
+
+def pro_store_id_subquery(now: datetime):
+    return select(Subscription.store_id).where(
+        Subscription.status == "active", Subscription.plan == "pro",
+        or_(Subscription.ends_at.is_(None), Subscription.ends_at > now),
+    )
+
+
+def expired_pro_store_id_subquery(now: datetime):
+    newer = aliased(Subscription)
+    return select(Subscription.store_id).where(
+        Subscription.plan == "pro",
+        Subscription.ends_at.is_not(None),
+        Subscription.ends_at <= now,
+        ~exists(
+            select(newer.id).where(
+                newer.store_id == Subscription.store_id,
+                newer.plan == "pro",
+                newer.id > Subscription.id,
+            )
+        ),
+    )
+
+
+def count_expired_pro_stores(db: Session, now: datetime) -> int:
+    return db.scalar(
+        select(func.count(func.distinct(Store.id))).where(
+            Store.id.in_(expired_pro_store_id_subquery(now)),
+            Store.id.not_in(pro_store_id_subquery(now)),
+        )
+    ) or 0
+
+
+def parse_duration_days(raw: str) -> int | None:
+    value = (raw or "").strip()
+    if not value:
+        return None
+    if len(value) > 6 or not value.isascii() or not value.isdigit():
+        raise ValueError("مدت اشتراک معتبر نیست.")
+    days = int(value)
+    if not 1 <= days <= MAX_SUBSCRIPTION_DURATION_DAYS:
+        raise ValueError("مدت اشتراک معتبر نیست.")
+    return days
+
+
+def parse_subscription_end(raw: str, now: datetime) -> datetime:
+    value = (raw or "").strip()
+    if not value or len(value) > 64:
+        raise ValueError("تاریخ پایان نامعتبر است.")
+    try:
+        end = datetime.fromisoformat(value)
+        end = end.replace(tzinfo=timezone.utc) if end.tzinfo is None else end.astimezone(timezone.utc)
+    except (ValueError, OverflowError):
+        raise ValueError("تاریخ پایان نامعتبر است.")
+    if end <= now:
+        raise ValueError("تاریخ پایان اشتراک باید در آینده باشد.")
+    return end
+
+
+def parse_plan_change(plan: str, ends_at: str, duration_days: str, now: datetime) -> dict:
+    if plan not in {"free", "pro"}:
+        raise ValueError("پلن نامعتبر است.")
+    if plan == "free":
+        return {"plan": "free", "duration_days": None, "ends_at": None}
+    days = parse_duration_days(duration_days)
+    if days is not None:
+        return {"plan": "pro", "duration_days": days, "ends_at": None}
+    return {"plan": "pro", "duration_days": None, "ends_at": parse_subscription_end(ends_at, now)}
+
+
+def preview_subscription_change(db: Session, store_id: int, change: dict, now: datetime) -> dict:
+    current = db.scalar(
+        select(Subscription).where(
+            Subscription.store_id == store_id, Subscription.status == "active"
+        ).order_by(Subscription.id.desc())
+    )
+    current_is_pro = subscription_is_pro(current, now)
+    old_end = None
+    if current_is_pro and current is not None and current.ends_at is not None:
+        old_end = as_utc(current.ends_at)
+    if change["plan"] == "free":
+        return {
+            "plan": "free", "current_is_pro": current_is_pro,
+            "old_end": old_end, "new_end": None, "unlimited": False,
+            "duration_days": None,
+        }
+    if current_is_pro:
+        if change["duration_days"] is not None and not 1 <= change["duration_days"] <= MAX_SUBSCRIPTION_DURATION_DAYS:
+            raise ValueError("مدت اشتراک معتبر نیست.")
+        if old_end is None:
+            new_end = None
+        elif change["duration_days"] is not None:
+            try:
+                new_end = old_end + timedelta(days=change["duration_days"])
+            except OverflowError:
+                raise ValueError("تاریخ پایان اشتراک معتبر نیست.")
+        else:
+            requested = change["ends_at"]
+            if requested is None:
+                raise ValueError("تاریخ پایان اشتراک مشخص نشده است.")
+            if requested < old_end:
+                raise ValueError("تاریخ پایان جدید نمی‌تواند زودتر از پایان اشتراک فعال باشد.")
+            new_end = requested
+        base_note = "تمدید از تاریخ پایان اشتراک فعال"
+    else:
+        if change["duration_days"] is not None:
+            new_end = now + timedelta(days=change["duration_days"])
+        else:
+            requested = change["ends_at"]
+            if requested is None or requested <= now:
+                raise ValueError("تاریخ پایان اشتراک باید در آینده باشد.")
+            new_end = requested
+        base_note = "شروع دوره جدید از زمان فعال‌سازی"
+    return {
+        "plan": "pro", "current_is_pro": current_is_pro,
+        "old_end": old_end, "new_end": new_end, "unlimited": new_end is None,
+        "duration_days": change["duration_days"], "base_note": base_note,
+    }
 
 
 def owner_store(db, user):
@@ -867,6 +1138,8 @@ def dashboard(request: Request, user: User = Depends(require_user), db: Session 
         raise HTTPException(404)
     store = owner_store(db, user)
     sub = active_subscription(db, store)
+    now = datetime.now(timezone.utc)
+    is_pro = subscription_is_pro(sub, now)
     products = db.scalars(
         select(Product).where(
             Product.store_id == store.id, Product.is_active == True, Product.status != "archived"
@@ -880,8 +1153,121 @@ def dashboard(request: Request, user: User = Depends(require_user), db: Session 
     )
     return page(
         request, "seller/dashboard.html", store=store, products=products, inquiries=inquiries,
-        sub=sub, error=error, public_visible=public_visible,
+        sub=sub, is_pro=is_pro, error=error, public_visible=public_visible,
     )
+
+
+@app.get("/seller/subscription")
+def seller_subscription(
+    request: Request, ok: str = "", user: User = Depends(require_user), db: Session = Depends(get_db),
+):
+    if user.role != "seller":
+        raise HTTPException(404)
+    store = owner_store(db, user)
+    sub = active_subscription(db, store)
+    now = datetime.now(timezone.utc)
+    is_pro = subscription_is_pro(sub, now)
+    usage = active_product_count(db, store.id)
+    remaining_days = remaining_subscription_days(sub, now)
+    requests = db.scalars(
+        select(SubscriptionRequest).where(SubscriptionRequest.store_id == store.id)
+        .order_by(SubscriptionRequest.created_at.desc(), SubscriptionRequest.id.desc()).limit(100)
+    ).all()
+    pending_request = next((r for r in requests if r.status == "pending"), None)
+    last_pro_sub = db.scalar(
+        select(Subscription).where(
+            Subscription.store_id == store.id, Subscription.plan == "pro"
+        ).order_by(Subscription.id.desc()).limit(1)
+    )
+    expired_pro = bool(
+        not is_pro and last_pro_sub is not None and last_pro_sub.ends_at is not None
+        and as_utc(last_pro_sub.ends_at) <= now
+    )
+    return page(
+        request, "seller/subscription.html", store=store, sub=sub, is_pro=is_pro,
+        usage=usage, remaining_days=remaining_days, requests=requests,
+        pending_request=pending_request, expired_pro=expired_pro,
+        last_pro_sub=last_pro_sub if expired_pro else None, now=now,
+        notice=SELLER_NOTICES.get(ok),
+    )
+
+
+@app.post("/seller/subscription/request")
+def seller_subscription_request(
+    request: Request, csrf: str = Form(...), user: User = Depends(require_user),
+    db: Session = Depends(get_db),
+):
+    check_csrf(request, csrf)
+    if user.role != "seller":
+        raise HTTPException(404)
+    enforce_rate_limit(db, request, "subscription-request", 20, 3600, identity=str(user.id))
+    lock_active_seller(db, user)
+    store = db.scalar(
+        select(Store).where(Store.owner_user_id == user.id).with_for_update()
+    )
+    if not store:
+        raise HTTPException(404)
+    existing = db.scalar(
+        select(SubscriptionRequest.id).where(
+            SubscriptionRequest.store_id == store.id, SubscriptionRequest.status == "pending"
+        )
+    )
+    if existing is not None:
+        raise HTTPException(409, "برای این فروشگاه یک درخواست در انتظار بررسی وجود دارد.")
+    now = datetime.now(timezone.utc)
+    sub = active_subscription(db, store, commit=False)
+    had_pro = db.scalar(
+        select(Subscription.id).where(
+            Subscription.store_id == store.id, Subscription.plan == "pro"
+        ).limit(1)
+    ) is not None
+    kind = "renewal" if subscription_is_pro(sub, now) or had_pro else "upgrade"
+    sub_request = SubscriptionRequest(
+        store_id=store.id, plan="pro", kind=kind, status="pending", created_at=now,
+    )
+    db.add(sub_request)
+    try:
+        db.flush()
+        db.add(AuditLog(
+            actor_user_id=user.id, action="subscription.requested",
+            entity_type="subscription_request", entity_id=str(sub_request.id),
+        ))
+        db.commit()
+    except IntegrityError:
+        db.rollback()
+        raise HTTPException(409, "برای این فروشگاه یک درخواست در انتظار بررسی وجود دارد.")
+    return RedirectResponse("/seller/subscription?ok=subscription_requested", 303)
+
+
+@app.post("/seller/subscription/requests/{request_id}/cancel")
+def seller_subscription_request_cancel(
+    request: Request, request_id: int = Path(ge=1, le=DB_ID_MAX), csrf: str = Form(...),
+    user: User = Depends(require_user), db: Session = Depends(get_db),
+):
+    check_csrf(request, csrf)
+    if user.role != "seller":
+        raise HTTPException(404)
+    enforce_rate_limit(db, request, "subscription-cancel", 60, 3600, identity=str(user.id))
+    lock_active_seller(db, user)
+    store_id = lock_owned_store(db, user)
+    sub_request = db.scalar(
+        select(SubscriptionRequest).where(
+            SubscriptionRequest.id == request_id, SubscriptionRequest.store_id == store_id
+        ).with_for_update()
+    )
+    if not sub_request:
+        raise HTTPException(404)
+    if sub_request.status != "pending":
+        raise HTTPException(409, "فقط درخواست در انتظار بررسی قابل لغو است.")
+    sub_request.status = "cancelled"
+    sub_request.reviewed_at = datetime.now(timezone.utc)
+    sub_request.reviewed_by_user_id = None
+    db.add(AuditLog(
+        actor_user_id=user.id, action="subscription.request_cancelled",
+        entity_type="subscription_request", entity_id=str(sub_request.id),
+    ))
+    db.commit()
+    return RedirectResponse("/seller/subscription?ok=subscription_cancelled", 303)
 
 
 @app.post("/seller/store/media")
@@ -1303,15 +1689,7 @@ async def product_create(
     enforce_rate_limit(db, request, "upload", 30, 3600, identity=str(user.id))
     lock_active_seller(db, user)
     store = owner_store(db, user)
-    sub = active_subscription(db, store, commit=False)
-    count = db.scalar(
-        select(func.count(Product.id)).where(
-            Product.store_id == store.id, Product.is_active == True, Product.status != "archived"
-        )
-    ) or 0
     cats = db.scalars(select(Category)).all()
-    if sub.plan == "free" and count >= 10:
-        return product_form_page(request, cats, error="در پلن رایگان حداکثر ۱۰ محصول فعال دارید.")
     if status not in PRODUCT_CREATE_STATUSES:
         return product_form_page(request, cats, error="وضعیت محصول معتبر نیست.")
     if (
@@ -1328,6 +1706,11 @@ async def product_create(
         Product.store_id == store.id, func.lower(Product.sku) == sku_value.lower()
     )):
         return product_form_page(request, cats, error="این کد محصول قبلاً در فروشگاه استفاده شده است.")
+    sub = active_subscription(db, store, commit=False)
+    count = active_product_count(db, store.id)
+    if effective_plan(sub) == "free" and count >= FREE_PRODUCT_LIMIT:
+        db.commit()
+        return product_form_page(request, cats, error="در پلن رایگان حداکثر ۱۰ محصول فعال دارید.")
     keys = []
     try:
         for up in images:
@@ -1605,12 +1988,9 @@ def product_restore(
     if not store:
         raise HTTPException(404)
     sub = active_subscription(db, store, commit=False)
-    active_count = db.scalar(
-        select(func.count(Product.id)).where(
-            Product.store_id == store_id, Product.is_active == True, Product.status != "archived"
-        )
-    ) or 0
-    if sub.plan == "free" and active_count >= 10:
+    active_count = active_product_count(db, store_id)
+    if effective_plan(sub) == "free" and active_count >= FREE_PRODUCT_LIMIT:
+        db.commit()
         raise HTTPException(
             409,
             "در پلن رایگان حداکثر ۱۰ محصول فعال دارید؛ برای بازگردانی ابتدا یک محصول را آرشیو یا حذف کنید.",
@@ -1913,6 +2293,10 @@ def admin_home(request: Request, ok: str = "", user: User = Depends(require_admi
         select(func.count(User.id)).where(User.role == "seller", User.is_active == True)
     ) or 0
     active_pro = db.scalar(select(func.count(Subscription.id)).where(*pro_filter)) or 0
+    expired_pro = count_expired_pro_stores(db, now)
+    pending_subscription_requests = db.scalar(
+        select(func.count(SubscriptionRequest.id)).where(SubscriptionRequest.status == "pending")
+    ) or 0
     active_products = db.scalar(
         select(func.count(Product.id)).where(Product.is_active == True, Product.status != "archived")
     ) or 0
@@ -1943,6 +2327,7 @@ def admin_home(request: Request, ok: str = "", user: User = Depends(require_admi
     stats = {
         "total_stores": total_stores, "public_stores": public_stores, "pending_stores": pending_stores,
         "total_sellers": total_sellers, "active_sellers": active_sellers, "active_pro": active_pro,
+        "expired_pro": expired_pro, "pending_subscription_requests": pending_subscription_requests,
         "free_stores": max(total_stores - active_pro, 0), "active_products": active_products,
         "total_inquiries": total_inquiries, "new_inquiries": new_inquiries,
     }
@@ -1959,7 +2344,7 @@ def admin_stores(
 ):
     now = datetime.now(timezone.utc)
     q = q.strip()[:MAX_SEARCH_LENGTH]
-    plan = plan if plan in {"free", "pro"} else ""
+    plan = plan if plan in {"free", "pro", "expired"} else ""
     visibility = visibility if visibility in {"public", "hidden"} else ""
     onboarding = onboarding if onboarding in {"done", "pending"} else ""
     conditions = []
@@ -1969,14 +2354,16 @@ def admin_stores(
             Store.name.ilike(like), Store.slug.ilike(like), User.full_name.ilike(like),
             User.instagram_handle.ilike(like), User.email.ilike(like),
         ))
-    pro_store_ids = select(Subscription.store_id).where(
-        Subscription.status == "active", Subscription.plan == "pro",
-        or_(Subscription.ends_at.is_(None), Subscription.ends_at > now),
-    )
+    pro_store_ids = pro_store_id_subquery(now)
     if plan == "pro":
         conditions.append(Store.id.in_(pro_store_ids))
     elif plan == "free":
         conditions.append(Store.id.not_in(pro_store_ids))
+    elif plan == "expired":
+        conditions.append(and_(
+            Store.id.in_(expired_pro_store_id_subquery(now)),
+            Store.id.not_in(pro_store_ids),
+        ))
     if visibility == "public":
         conditions.append(and_(
             Store.is_public == True, Store.is_published == True,
@@ -2008,11 +2395,19 @@ def admin_stores(
     subs = {}
     prod_counts = {}
     inq_counts = {}
+    expired_pro_ids: set[int] = set()
     if ids:
         for sub in db.scalars(select(Subscription).where(
             Subscription.store_id.in_(ids), Subscription.status == "active"
         )).all():
             subs[sub.store_id] = sub
+        expired_pro_ids = set(db.scalars(
+            select(Store.id).where(
+                Store.id.in_(ids),
+                Store.id.in_(expired_pro_store_id_subquery(now)),
+                Store.id.not_in(pro_store_id_subquery(now)),
+            )
+        ).all())
         prod_counts = {
             store_id: count for store_id, count in db.execute(
                 select(Product.store_id, func.count(Product.id)).where(
@@ -2035,7 +2430,8 @@ def admin_stores(
         if is_pro and sub is not None:
             ends_label = as_utc(sub.ends_at).strftime("%Y-%m-%d") if sub.ends_at else "نامحدود"
         cards.append({
-            "store": store, "sub": sub, "pro": is_pro, "ends_label": ends_label,
+            "store": store, "sub": sub, "pro": is_pro, "expired_pro": store.id in expired_pro_ids,
+            "ends_label": ends_label,
             "ends_input": ends_at_input(sub, now), "products": prod_counts.get(store.id, 0),
             "inquiries": inq_total, "new_inquiries": inq_new,
             "owner_active": store.owner.is_active,
@@ -2069,6 +2465,15 @@ def admin_store_detail(
     ).all()
     current_sub = next((sub for sub in subscriptions if sub.status == "active"), None)
     is_pro = subscription_is_pro(current_sub, now)
+    last_pro_sub = next((sub for sub in subscriptions if sub.plan == "pro"), None)
+    expired_pro = bool(
+        not is_pro and last_pro_sub is not None and last_pro_sub.ends_at is not None
+        and as_utc(last_pro_sub.ends_at) <= now
+    )
+    requests = db.scalars(
+        select(SubscriptionRequest).where(SubscriptionRequest.store_id == store.id)
+        .order_by(SubscriptionRequest.created_at.desc(), SubscriptionRequest.id.desc()).limit(50)
+    ).all()
     products = db.scalars(
         select(Product).options(joinedload(Product.images), joinedload(Product.category))
         .where(Product.store_id == store.id).order_by(Product.created_at.desc())
@@ -2082,11 +2487,18 @@ def admin_store_detail(
     ).all():
         if status_value in inquiry_counts:
             inquiry_counts[status_value] = count_value
+    log_conditions = [
+        and_(AuditLog.entity_type == "store", AuditLog.entity_id == str(store.id)),
+        and_(AuditLog.entity_type == "user", AuditLog.entity_id == str(store.owner_user_id)),
+    ]
+    if requests:
+        log_conditions.append(and_(
+            AuditLog.entity_type == "subscription_request",
+            AuditLog.entity_id.in_([str(r.id) for r in requests]),
+        ))
     log_rows = db.execute(
-        select(AuditLog, User).outerjoin(User, User.id == AuditLog.actor_user_id).where(or_(
-            and_(AuditLog.entity_type == "store", AuditLog.entity_id == str(store.id)),
-            and_(AuditLog.entity_type == "user", AuditLog.entity_id == str(store.owner_user_id)),
-        )).order_by(AuditLog.created_at.desc(), AuditLog.id.desc()).limit(10)
+        select(AuditLog, User).outerjoin(User, User.id == AuditLog.actor_user_id).where(or_(*log_conditions))
+        .order_by(AuditLog.created_at.desc(), AuditLog.id.desc()).limit(12)
     ).all()
     logs = [{"log": log, "actor": actor} for log, actor in log_rows]
     ends_label = None
@@ -2095,6 +2507,9 @@ def admin_store_detail(
             ends_label = as_utc(current_sub.ends_at).strftime("%Y-%m-%d %H:%M")
         else:
             ends_label = "نامحدود"
+    expired_end_label = None
+    if expired_pro and last_pro_sub is not None and last_pro_sub.ends_at is not None:
+        expired_end_label = as_utc(last_pro_sub.ends_at).strftime("%Y-%m-%d %H:%M")
     return page(
         request, "admin/store_detail.html", store=store, owner_active=store.owner.is_active,
         onboarded=store.onboarding_completed_at is not None,
@@ -2102,8 +2517,10 @@ def admin_store_detail(
         public=bool(
             store.is_public and store.is_published and store.onboarding_completed_at and store.owner.is_active
         ),
-        current_sub=current_sub, is_pro=is_pro, subscriptions=subscriptions,
-        ends_label=ends_label,
+        current_sub=current_sub, is_pro=is_pro, expired_pro=expired_pro,
+        last_pro_sub=last_pro_sub, subscriptions=subscriptions, requests=requests,
+        ends_label=ends_label, expired_end_label=expired_end_label,
+        remaining_days=remaining_subscription_days(current_sub, now),
         ends_input=ends_at_input(current_sub, now), products=products,
         active_products=active_products, inquiry_counts=inquiry_counts,
         inquiry_total=sum(inquiry_counts.values()), logs=logs, action_labels=AUDIT_LABELS,
@@ -2111,40 +2528,62 @@ def admin_store_detail(
     )
 
 
+@app.post("/admin/stores/{store_id}/plan/confirm")
+def admin_plan_confirm(
+    request: Request, store_id: int = Path(ge=1, le=DB_ID_MAX), plan: str = Form(...),
+    ends_at: str = Form(""), duration_days: str = Form(""), csrf: str = Form(...),
+    next_url: str = Form("", alias="next"), user: User = Depends(require_admin),
+    db: Session = Depends(get_db),
+):
+    check_csrf(request, csrf)
+    enforce_rate_limit(db, request, "admin-subscription", 120, 3600, identity=str(user.id))
+    store = db.scalar(select(Store).options(joinedload(Store.owner)).where(Store.id == store_id))
+    if not store:
+        raise HTTPException(404)
+    now = datetime.now(timezone.utc)
+    try:
+        change = parse_plan_change(plan, ends_at, duration_days, now)
+        preview = preview_subscription_change(db, store.id, change, now)
+    except ValueError as exc:
+        raise HTTPException(400, str(exc))
+    return page(
+        request, "admin/confirm_plan.html", store=store, change=change, preview=preview,
+        next_path=admin_next(next_url, f"/admin/stores/{store_id}"),
+        ends_at_value=(change["ends_at"].strftime("%Y-%m-%dT%H:%M") if change["ends_at"] else ""),
+    )
+
+
 @app.post("/admin/stores/{store_id}/plan")
 def admin_plan(
     request: Request, store_id: int = Path(ge=1, le=DB_ID_MAX), plan: str = Form(...),
-    ends_at: str = Form(""), csrf: str = Form(...), next_url: str = Form("", alias="next"),
-    user: User = Depends(require_admin), db: Session = Depends(get_db),
+    ends_at: str = Form(""), duration_days: str = Form(""), csrf: str = Form(...),
+    next_url: str = Form("", alias="next"), user: User = Depends(require_admin),
+    db: Session = Depends(get_db),
 ):
     check_csrf(request, csrf)
+    enforce_rate_limit(db, request, "admin-subscription", 120, 3600, identity=str(user.id))
+    now = datetime.now(timezone.utc)
+    try:
+        change = parse_plan_change(plan, ends_at, duration_days, now)
+    except ValueError as exc:
+        raise HTTPException(400, str(exc))
     store = db.scalar(select(Store).where(Store.id == store_id).with_for_update())
-    if not store or plan not in {"free", "pro"}:
-        raise HTTPException(400)
-    end = None
-    if plan == "pro":
-        if len(ends_at.strip()) > 64:
-            raise HTTPException(400, "تاریخ پایان نامعتبر است.")
-        try:
-            end = datetime.fromisoformat(ends_at.strip())
-            if end.tzinfo is None:
-                end = end.replace(tzinfo=timezone.utc)
-            else:
-                end = end.astimezone(timezone.utc)
-        except (ValueError, OverflowError):
-            raise HTTPException(400, "تاریخ پایان نامعتبر است.")
-        if end <= datetime.now(timezone.utc):
-            raise HTTPException(400)
-    old = db.scalar(select(Subscription).where(Subscription.store_id == store.id, Subscription.status == "active"))
-    if old:
-        old.status = "expired"
-        db.flush()
-    db.add(Subscription(
-        store_id=store.id, plan=plan, status="active", starts_at=datetime.now(timezone.utc),
-        ends_at=end, product_limit=10 if plan == "free" else None,
-    ))
+    if not store:
+        raise HTTPException(404)
+    try:
+        if change["plan"] == "free":
+            apply_free_subscription(db, store, now=now)
+        else:
+            apply_pro_subscription(
+                db, store, duration_days=change["duration_days"],
+                ends_at=change["ends_at"], now=now,
+            )
+    except ValueError as exc:
+        db.rollback()
+        raise HTTPException(400, str(exc))
     db.add(AuditLog(
-        actor_user_id=user.id, action="subscription.changed", entity_type="store", entity_id=str(store.id)
+        actor_user_id=user.id, action="subscription.changed",
+        entity_type="store", entity_id=str(store.id),
     ))
     db.commit()
     target = admin_next(next_url, "")
@@ -2184,6 +2623,305 @@ def admin_store_visibility(
     db.commit()
     target = admin_next(next_url, "/admin/stores")
     return RedirectResponse(f"{target}?ok=visibility", 303)
+
+
+@app.get("/admin/subscriptions")
+def admin_subscriptions(
+    request: Request, status: str = "", kind: str = "", q: str = "", page_num: int = 1,
+    ok: str = "", user: User = Depends(require_admin), db: Session = Depends(get_db),
+):
+    now = datetime.now(timezone.utc)
+    q = q.strip()[:MAX_SEARCH_LENGTH]
+    status = status if status in {"pending", "approved", "rejected", "cancelled"} else ""
+    kind = kind if kind in {"upgrade", "renewal"} else ""
+    conditions = []
+    if q:
+        like = f"%{q}%"
+        conditions.append(or_(
+            Store.name.ilike(like), Store.slug.ilike(like), User.full_name.ilike(like),
+            User.instagram_handle.ilike(like), User.email.ilike(like),
+        ))
+    if status:
+        conditions.append(SubscriptionRequest.status == status)
+    if kind:
+        conditions.append(SubscriptionRequest.kind == kind)
+    total = db.scalar(
+        select(func.count(SubscriptionRequest.id))
+        .select_from(SubscriptionRequest)
+        .join(Store, Store.id == SubscriptionRequest.store_id)
+        .join(User, User.id == Store.owner_user_id)
+        .where(*conditions)
+    ) or 0
+    page_size = 20
+    pages = max(1, (total + page_size - 1) // page_size)
+    page_num = max(1, min(page_num, pages))
+    rows = db.execute(
+        select(SubscriptionRequest, Store, User)
+        .join(Store, Store.id == SubscriptionRequest.store_id)
+        .join(User, User.id == Store.owner_user_id)
+        .where(*conditions)
+        .order_by(SubscriptionRequest.created_at.desc(), SubscriptionRequest.id.desc())
+        .offset((page_num - 1) * page_size).limit(page_size)
+    ).all()
+    items = [{"req": sub_req, "store": store, "owner": owner} for sub_req, store, owner in rows]
+    status_counts = {
+        value: count for value, count in db.execute(
+            select(SubscriptionRequest.status, func.count(SubscriptionRequest.id))
+            .group_by(SubscriptionRequest.status)
+        ).all()
+    }
+    expired_count = count_expired_pro_stores(db, now)
+    expired_rows = db.execute(
+        select(Store, User, func.max(Subscription.ends_at))
+        .join(User, User.id == Store.owner_user_id)
+        .join(Subscription, Subscription.store_id == Store.id)
+        .where(
+            Store.id.in_(expired_pro_store_id_subquery(now)),
+            Store.id.not_in(pro_store_id_subquery(now)),
+            Subscription.plan == "pro",
+            Subscription.ends_at.is_not(None),
+            Subscription.ends_at <= now,
+        )
+        .group_by(Store.id, User.id)
+        .order_by(func.max(Subscription.ends_at).desc())
+        .limit(12)
+    ).all()
+    expired_stores = [
+        {"store": store, "owner": owner, "ended_at": ended_at}
+        for store, owner, ended_at in expired_rows
+    ]
+    pagination_query = urlencode({"status": status, "kind": kind, "q": q})
+    return page(
+        request, "admin/subscriptions.html", items=items, status=status, kind=kind, q=q,
+        status_counts=status_counts, total=total, page_num=page_num, pages=pages,
+        pagination_query=pagination_query, expired_count=expired_count,
+        expired_stores=expired_stores, now=now, notice=ADMIN_NOTICES.get(ok),
+    )
+
+
+@app.get("/admin/subscriptions/requests/{request_id}")
+def admin_subscription_request_detail(
+    request: Request, request_id: int = Path(ge=1, le=DB_ID_MAX), ok: str = "",
+    user: User = Depends(require_admin), db: Session = Depends(get_db),
+):
+    sub_req = db.scalar(
+        select(SubscriptionRequest)
+        .options(
+            joinedload(SubscriptionRequest.store).joinedload(Store.owner),
+            joinedload(SubscriptionRequest.reviewed_by),
+        )
+        .where(SubscriptionRequest.id == request_id)
+    )
+    if not sub_req or not sub_req.store:
+        raise HTTPException(404)
+    now = datetime.now(timezone.utc)
+    store = sub_req.store
+    subscriptions = db.scalars(
+        select(Subscription).where(Subscription.store_id == store.id)
+        .order_by(Subscription.id.desc()).limit(20)
+    ).all()
+    current_sub = next((sub for sub in subscriptions if sub.status == "active"), None)
+    is_pro = subscription_is_pro(current_sub, now)
+    last_pro_sub = next((sub for sub in subscriptions if sub.plan == "pro"), None)
+    expired_pro = bool(
+        not is_pro and last_pro_sub is not None and last_pro_sub.ends_at is not None
+        and as_utc(last_pro_sub.ends_at) <= now
+    )
+    log_rows = db.execute(
+        select(AuditLog, User).outerjoin(User, User.id == AuditLog.actor_user_id)
+        .where(
+            AuditLog.entity_type == "subscription_request",
+            AuditLog.entity_id == str(sub_req.id),
+        )
+        .order_by(AuditLog.created_at.desc(), AuditLog.id.desc()).limit(20)
+    ).all()
+    logs = [{"log": log, "actor": actor} for log, actor in log_rows]
+    return page(
+        request, "admin/subscription_request.html", sub_req=sub_req, store=store,
+        owner=store.owner, subscriptions=subscriptions, current_sub=current_sub,
+        is_pro=is_pro, expired_pro=expired_pro, last_pro_sub=last_pro_sub,
+        usage=active_product_count(db, store.id), logs=logs, action_labels=AUDIT_LABELS,
+        now=now, notice=ADMIN_NOTICES.get(ok),
+    )
+
+
+@app.post("/admin/subscriptions/requests/{request_id}/confirm")
+def admin_subscription_request_confirm(
+    request: Request, request_id: int = Path(ge=1, le=DB_ID_MAX), decision: str = Form(...),
+    duration_days: str = Form("30"), admin_note: str = Form(""), csrf: str = Form(...),
+    next_url: str = Form("", alias="next"), user: User = Depends(require_admin),
+    db: Session = Depends(get_db),
+):
+    check_csrf(request, csrf)
+    enforce_rate_limit(db, request, "admin-subscription", 120, 3600, identity=str(user.id))
+    if decision not in {"approve", "reject"}:
+        raise HTTPException(400)
+    try:
+        note = normalize_subscription_note(admin_note)
+        days = parse_duration_days(duration_days) if decision == "approve" else None
+    except ValueError as exc:
+        raise HTTPException(400, str(exc))
+    if decision == "approve" and days is None:
+        days = PRO_DEFAULT_DURATION_DAYS
+    sub_req = db.scalar(
+        select(SubscriptionRequest)
+        .options(joinedload(SubscriptionRequest.store).joinedload(Store.owner))
+        .where(SubscriptionRequest.id == request_id)
+    )
+    if not sub_req or not sub_req.store:
+        raise HTTPException(404)
+    if sub_req.status != "pending":
+        raise HTTPException(409, "فقط درخواست در انتظار بررسی قابل بازبینی است.")
+    now = datetime.now(timezone.utc)
+    preview = None
+    if decision == "approve":
+        preview = preview_subscription_change(
+            db, sub_req.store_id, {"plan": "pro", "duration_days": days, "ends_at": None}, now,
+        )
+    return page(
+        request, "admin/confirm_request.html", sub_req=sub_req, store=sub_req.store,
+        owner=sub_req.store.owner, decision=decision, duration_days=days,
+        admin_note=note or "", preview=preview,
+        next_path=admin_next(next_url, f"/admin/subscriptions/requests/{request_id}"),
+    )
+
+
+@app.post("/admin/subscriptions/requests/{request_id}/approve")
+def admin_subscription_request_approve(
+    request: Request, request_id: int = Path(ge=1, le=DB_ID_MAX),
+    duration_days: str = Form("30"), admin_note: str = Form(""), csrf: str = Form(...),
+    next_url: str = Form("", alias="next"), user: User = Depends(require_admin),
+    db: Session = Depends(get_db),
+):
+    check_csrf(request, csrf)
+    enforce_rate_limit(db, request, "admin-subscription", 120, 3600, identity=str(user.id))
+    try:
+        note = normalize_subscription_note(admin_note)
+        days = parse_duration_days(duration_days)
+    except ValueError as exc:
+        raise HTTPException(400, str(exc))
+    if days is None:
+        days = PRO_DEFAULT_DURATION_DAYS
+    store_id = db.scalar(
+        select(SubscriptionRequest.store_id).where(SubscriptionRequest.id == request_id)
+    )
+    if store_id is None:
+        raise HTTPException(404)
+    store = db.scalar(select(Store).where(Store.id == store_id).with_for_update())
+    if not store:
+        raise HTTPException(404)
+    sub_req = db.scalar(
+        select(SubscriptionRequest).where(
+            SubscriptionRequest.id == request_id, SubscriptionRequest.store_id == store.id
+        ).with_for_update()
+    )
+    if not sub_req:
+        raise HTTPException(404)
+    if sub_req.status != "pending":
+        raise HTTPException(409, "فقط درخواست در انتظار بررسی قابل تأیید است.")
+    now = datetime.now(timezone.utc)
+    try:
+        apply_pro_subscription(db, store, duration_days=days, now=now)
+    except ValueError as exc:
+        db.rollback()
+        raise HTTPException(400, str(exc))
+    sub_req.status = "approved"
+    sub_req.admin_note = note
+    sub_req.reviewed_by_user_id = user.id
+    sub_req.reviewed_at = now
+    db.add(AuditLog(
+        actor_user_id=user.id, action="subscription.request_approved",
+        entity_type="subscription_request", entity_id=str(sub_req.id),
+    ))
+    db.add(AuditLog(
+        actor_user_id=user.id, action="subscription.changed",
+        entity_type="store", entity_id=str(store.id),
+    ))
+    db.commit()
+    target = admin_next(next_url, f"/admin/subscriptions/requests/{request_id}")
+    return RedirectResponse(f"{target}?ok=request_approved", 303)
+
+
+@app.post("/admin/subscriptions/requests/{request_id}/reject")
+def admin_subscription_request_reject(
+    request: Request, request_id: int = Path(ge=1, le=DB_ID_MAX),
+    admin_note: str = Form(""), csrf: str = Form(...),
+    next_url: str = Form("", alias="next"), user: User = Depends(require_admin),
+    db: Session = Depends(get_db),
+):
+    check_csrf(request, csrf)
+    enforce_rate_limit(db, request, "admin-subscription", 120, 3600, identity=str(user.id))
+    try:
+        note = normalize_subscription_note(admin_note)
+    except ValueError as exc:
+        raise HTTPException(400, str(exc))
+    store_id = db.scalar(
+        select(SubscriptionRequest.store_id).where(SubscriptionRequest.id == request_id)
+    )
+    if store_id is None:
+        raise HTTPException(404)
+    store = db.scalar(select(Store).where(Store.id == store_id).with_for_update())
+    if not store:
+        raise HTTPException(404)
+    sub_req = db.scalar(
+        select(SubscriptionRequest).where(
+            SubscriptionRequest.id == request_id, SubscriptionRequest.store_id == store.id
+        ).with_for_update()
+    )
+    if not sub_req:
+        raise HTTPException(404)
+    if sub_req.status != "pending":
+        raise HTTPException(409, "فقط درخواست در انتظار بررسی قابل رد است.")
+    now = datetime.now(timezone.utc)
+    sub_req.status = "rejected"
+    sub_req.admin_note = note
+    sub_req.reviewed_by_user_id = user.id
+    sub_req.reviewed_at = now
+    db.add(AuditLog(
+        actor_user_id=user.id, action="subscription.request_rejected",
+        entity_type="subscription_request", entity_id=str(sub_req.id),
+    ))
+    db.commit()
+    target = admin_next(next_url, f"/admin/subscriptions/requests/{request_id}")
+    return RedirectResponse(f"{target}?ok=request_rejected", 303)
+
+
+@app.post("/admin/subscriptions/requests/{request_id}/note")
+def admin_subscription_request_note(
+    request: Request, request_id: int = Path(ge=1, le=DB_ID_MAX),
+    admin_note: str = Form(""), csrf: str = Form(...),
+    next_url: str = Form("", alias="next"), user: User = Depends(require_admin),
+    db: Session = Depends(get_db),
+):
+    check_csrf(request, csrf)
+    enforce_rate_limit(db, request, "admin-subscription", 120, 3600, identity=str(user.id))
+    try:
+        note = normalize_subscription_note(admin_note)
+    except ValueError as exc:
+        raise HTTPException(400, str(exc))
+    store_id = db.scalar(
+        select(SubscriptionRequest.store_id).where(SubscriptionRequest.id == request_id)
+    )
+    if store_id is None:
+        raise HTTPException(404)
+    store = db.scalar(select(Store).where(Store.id == store_id).with_for_update())
+    if not store:
+        raise HTTPException(404)
+    sub_req = db.scalar(
+        select(SubscriptionRequest).where(
+            SubscriptionRequest.id == request_id, SubscriptionRequest.store_id == store.id
+        ).with_for_update()
+    )
+    if not sub_req:
+        raise HTTPException(404)
+    sub_req.admin_note = note
+    db.add(AuditLog(
+        actor_user_id=user.id, action="subscription.request_noted",
+        entity_type="subscription_request", entity_id=str(sub_req.id),
+    ))
+    db.commit()
+    target = admin_next(next_url, f"/admin/subscriptions/requests/{request_id}")
+    return RedirectResponse(f"{target}?ok=request_noted", 303)
 
 
 @app.get("/admin/users")
