@@ -25,6 +25,10 @@ from app.security import (
 )
 from app.config import settings
 from app.logging_config import configure_logging
+from app.localization import (
+    format_jalali_date, format_jalali_datetime, format_number, format_toman,
+    normalize_digits, parse_localized_int, persian_digits,
+)
 
 logger = configure_logging()
 
@@ -39,6 +43,20 @@ MEDIA = FilePath(settings.media_root)
 MEDIA.mkdir(parents=True, exist_ok=True)
 Image.MAX_IMAGE_PIXELS = 16_000_000
 templates = Jinja2Templates(directory=str(BASE / "templates"))
+templates.env.filters.update({
+    "fa_digits": persian_digits,
+    "fa_number": format_number,
+    "toman": format_toman,
+    "jalali_date": format_jalali_date,
+    "jalali_datetime": format_jalali_datetime,
+})
+templates.env.globals.update({
+    "fa_digits": persian_digits,
+    "fa_number": format_number,
+    "format_toman": format_toman,
+    "format_jalali_date": format_jalali_date,
+    "format_jalali_datetime": format_jalali_datetime,
+})
 app.mount("/static", StaticFiles(directory=str(BASE / "static")), name="static")
 
 CATEGORIES = [
@@ -191,7 +209,7 @@ def public_product_filters():
 
 
 def normalize_contact(phone: str, email: str, instagram: str, telegram: str, website: str):
-    phone_value = phone.strip()
+    phone_value = normalize_digits(phone).strip()
     if phone_value:
         if not PHONE_RE.fullmatch(phone_value) or sum(ch.isdigit() for ch in phone_value) < 3:
             raise ValueError("شماره تماس واردشده معتبر نیست.")
@@ -537,6 +555,21 @@ def require_admin(request: Request):
     return u
 
 
+def require_onboarded_seller(
+    request: Request, user: User = Depends(require_user), db: Session = Depends(get_db),
+):
+    if user.role != "seller":
+        raise HTTPException(404)
+    row = db.execute(
+        select(Store.onboarding_completed_at).where(Store.owner_user_id == user.id)
+    ).first()
+    if row is None:
+        raise HTTPException(404)
+    if row[0] is None:
+        raise HTTPException(303, headers={"Location": "/seller/onboarding"})
+    return user
+
+
 def check_csrf(request: Request, value: str):
     s = request.state.auth_session
     if not s or len(value) != 64 or not session_csrf_valid(value, s.token_hash) or not origin_valid(request):
@@ -742,16 +775,40 @@ def parse_duration_days(raw: str) -> int | None:
     value = (raw or "").strip()
     if not value:
         return None
-    if len(value) > 6 or not value.isascii() or not value.isdigit():
+    if len(value) > 64:
         raise ValueError("مدت اشتراک معتبر نیست.")
-    days = int(value)
+    try:
+        days = parse_localized_int(value, max_digits=64)
+    except ValueError:
+        raise ValueError("مدت اشتراک معتبر نیست.")
     if not 1 <= days <= MAX_SUBSCRIPTION_DURATION_DAYS:
         raise ValueError("مدت اشتراک معتبر نیست.")
     return days
 
 
-def parse_subscription_end(raw: str, now: datetime) -> datetime:
+def parse_price_toman(raw: object) -> int:
+    try:
+        price = parse_localized_int(raw, max_digits=64)
+    except ValueError:
+        raise ValueError("اطلاعات محصول یا تعداد تصاویر معتبر نیست.")
+    if price <= 0 or price > MAX_PRICE_TOMAN:
+        raise ValueError("اطلاعات محصول یا تعداد تصاویر معتبر نیست.")
+    return price
+
+
+def parse_optional_price(raw: str) -> int | None:
     value = (raw or "").strip()
+    if not value:
+        return None
+    try:
+        price = parse_localized_int(value, max_digits=64)
+    except ValueError:
+        raise HTTPException(422, "درخواست نامعتبر است.")
+    return max(0, min(price, MAX_PRICE_TOMAN))
+
+
+def parse_subscription_end(raw: str, now: datetime) -> datetime:
+    value = normalize_digits(raw).strip()
     if not value or len(value) > 64:
         raise ValueError("تاریخ پایان نامعتبر است.")
     try:
@@ -1133,7 +1190,7 @@ def onboarding(
 
 
 @app.get("/seller/dashboard")
-def dashboard(request: Request, user: User = Depends(require_user), db: Session = Depends(get_db), error: str | None = None):
+def dashboard(request: Request, user: User = Depends(require_onboarded_seller), db: Session = Depends(get_db), error: str | None = None):
     if user.role != "seller":
         raise HTTPException(404)
     store = owner_store(db, user)
@@ -1159,7 +1216,7 @@ def dashboard(request: Request, user: User = Depends(require_user), db: Session 
 
 @app.get("/seller/subscription")
 def seller_subscription(
-    request: Request, ok: str = "", user: User = Depends(require_user), db: Session = Depends(get_db),
+    request: Request, ok: str = "", user: User = Depends(require_onboarded_seller), db: Session = Depends(get_db),
 ):
     if user.role != "seller":
         raise HTTPException(404)
@@ -1194,7 +1251,7 @@ def seller_subscription(
 
 @app.post("/seller/subscription/request")
 def seller_subscription_request(
-    request: Request, csrf: str = Form(...), user: User = Depends(require_user),
+    request: Request, csrf: str = Form(...), user: User = Depends(require_onboarded_seller),
     db: Session = Depends(get_db),
 ):
     check_csrf(request, csrf)
@@ -1242,7 +1299,7 @@ def seller_subscription_request(
 @app.post("/seller/subscription/requests/{request_id}/cancel")
 def seller_subscription_request_cancel(
     request: Request, request_id: int = Path(ge=1, le=DB_ID_MAX), csrf: str = Form(...),
-    user: User = Depends(require_user), db: Session = Depends(get_db),
+    user: User = Depends(require_onboarded_seller), db: Session = Depends(get_db),
 ):
     check_csrf(request, csrf)
     if user.role != "seller":
@@ -1274,7 +1331,7 @@ def seller_subscription_request_cancel(
 async def store_media(
     request: Request, csrf: str = Form(...), logo: UploadFile | None = File(None),
     cover: UploadFile | None = File(None), remove_logo: str = Form(""), remove_cover: str = Form(""),
-    user: User = Depends(require_user), db: Session = Depends(get_db),
+    user: User = Depends(require_onboarded_seller), db: Session = Depends(get_db),
 ):
     check_csrf(request, csrf)
     if user.role != "seller":
@@ -1347,7 +1404,7 @@ def store_settings_page(request, user_id: int, db: Session, error: str | None = 
 
 @app.get("/seller/store/settings")
 def store_settings(
-    request: Request, ok: str = "", user: User = Depends(require_user), db: Session = Depends(get_db),
+    request: Request, ok: str = "", user: User = Depends(require_onboarded_seller), db: Session = Depends(get_db),
 ):
     if user.role != "seller":
         raise HTTPException(404)
@@ -1357,7 +1414,7 @@ def store_settings(
 @app.post("/seller/store/settings")
 def store_settings_update(
     request: Request, name: str = Form(...), description: str = Form(""),
-    category_id: int = Form(...), csrf: str = Form(...), user: User = Depends(require_user),
+    category_id: int = Form(...), csrf: str = Form(...), user: User = Depends(require_onboarded_seller),
     db: Session = Depends(get_db),
 ):
     check_csrf(request, csrf)
@@ -1387,7 +1444,7 @@ def store_settings_update(
 def store_contact_update(
     request: Request, phone: str = Form(""), email: str = Form(""), instagram: str = Form(""),
     telegram: str = Form(""), website: str = Form(""), csrf: str = Form(...),
-    user: User = Depends(require_user), db: Session = Depends(get_db),
+    user: User = Depends(require_onboarded_seller), db: Session = Depends(get_db),
 ):
     check_csrf(request, csrf)
     if user.role != "seller":
@@ -1419,7 +1476,7 @@ def store_contact_update(
 @app.post("/seller/store/publish")
 def store_publish(
     request: Request, action: str = Form(...), csrf: str = Form(...),
-    user: User = Depends(require_user), db: Session = Depends(get_db),
+    user: User = Depends(require_onboarded_seller), db: Session = Depends(get_db),
 ):
     check_csrf(request, csrf)
     if user.role != "seller":
@@ -1446,7 +1503,7 @@ def store_publish(
 
 
 @app.get("/seller/store/preview")
-def store_preview(request: Request, user: User = Depends(require_user), db: Session = Depends(get_db)):
+def store_preview(request: Request, user: User = Depends(require_onboarded_seller), db: Session = Depends(get_db)):
     if user.role != "seller":
         raise HTTPException(404)
     store = owner_store(db, user)
@@ -1461,7 +1518,7 @@ def store_preview(request: Request, user: User = Depends(require_user), db: Sess
 @app.get("/seller/store/preview/p/{product_id}")
 def store_preview_product(
     request: Request, product_id: int = Path(ge=1, le=DB_ID_MAX),
-    user: User = Depends(require_user), db: Session = Depends(get_db),
+    user: User = Depends(require_onboarded_seller), db: Session = Depends(get_db),
 ):
     if user.role != "seller":
         raise HTTPException(404)
@@ -1494,7 +1551,7 @@ def seller_account_page(request, user_id: int, db: Session, error: str | None = 
 
 @app.get("/seller/account")
 def seller_account(
-    request: Request, ok: str = "", user: User = Depends(require_user), db: Session = Depends(get_db),
+    request: Request, ok: str = "", user: User = Depends(require_onboarded_seller), db: Session = Depends(get_db),
 ):
     if user.role != "seller":
         raise HTTPException(404)
@@ -1504,7 +1561,7 @@ def seller_account(
 @app.post("/seller/account/profile")
 def seller_profile_update(
     request: Request, full_name: str = Form(...), instagram_handle: str = Form(...),
-    email: str = Form(""), csrf: str = Form(...), user: User = Depends(require_user),
+    email: str = Form(""), csrf: str = Form(...), user: User = Depends(require_onboarded_seller),
     db: Session = Depends(get_db),
 ):
     check_csrf(request, csrf)
@@ -1554,7 +1611,7 @@ def seller_profile_update(
 def seller_password(
     request: Request, current_password: str = Form(...), new_password: str = Form(...),
     confirm_password: str = Form(...), csrf: str = Form(...),
-    user: User = Depends(require_user), db: Session = Depends(get_db),
+    user: User = Depends(require_onboarded_seller), db: Session = Depends(get_db),
 ):
     check_csrf(request, csrf)
     if user.role != "seller":
@@ -1594,7 +1651,7 @@ def seller_password(
 @app.get("/seller/products")
 def products_page(
     request: Request, view: str = "", ok: str = "",
-    user: User = Depends(require_user), db: Session = Depends(get_db),
+    user: User = Depends(require_onboarded_seller), db: Session = Depends(get_db),
 ):
     if user.role != "seller":
         raise HTTPException(404)
@@ -1648,7 +1705,7 @@ def product_error_page(request, db: Session, store_id: int, product_id: int, err
 
 
 @app.get("/seller/products/new")
-def product_new(request: Request, user: User = Depends(require_user), db: Session = Depends(get_db)):
+def product_new(request: Request, user: User = Depends(require_onboarded_seller), db: Session = Depends(get_db)):
     if user.role != "seller":
         raise HTTPException(404)
     return product_form_page(request, db.scalars(select(Category).order_by(Category.id)).all())
@@ -1657,7 +1714,7 @@ def product_new(request: Request, user: User = Depends(require_user), db: Sessio
 @app.get("/seller/products/{product_id}/edit")
 def product_edit_page(
     request: Request, product_id: int = Path(ge=1, le=DB_ID_MAX), ok: str = "",
-    user: User = Depends(require_user), db: Session = Depends(get_db),
+    user: User = Depends(require_onboarded_seller), db: Session = Depends(get_db),
 ):
     if user.role != "seller":
         raise HTTPException(404)
@@ -1681,7 +1738,7 @@ async def product_create(
     request: Request, title: str = Form(...), description: str = Form(""), price_toman: int = Form(...),
     category_id: int = Form(...), sku: str = Form(""), is_available: bool = Form(False),
     status: str = Form("published"), csrf: str = Form(...), images: list[UploadFile] = File(...),
-    user: User = Depends(require_user), db: Session = Depends(get_db),
+    user: User = Depends(require_onboarded_seller), db: Session = Depends(get_db),
 ):
     check_csrf(request, csrf)
     if user.role != "seller":
@@ -1752,7 +1809,7 @@ async def product_update(
     title: str = Form(...), description: str = Form(""), price_toman: int = Form(...),
     category_id: int = Form(...), sku: str = Form(""), is_available: bool = Form(False),
     csrf: str = Form(...), remove_image_ids: list[int] | None = Form(None),
-    images: list[UploadFile] | None = File(None), user: User = Depends(require_user),
+    images: list[UploadFile] | None = File(None), user: User = Depends(require_onboarded_seller),
     db: Session = Depends(get_db),
 ):
     check_csrf(request, csrf)
@@ -1853,7 +1910,7 @@ async def product_update(
 @app.post("/seller/products/{product_id}/delete")
 def product_delete(
     request: Request, product_id: int = Path(ge=1, le=DB_ID_MAX), csrf: str = Form(...),
-    user: User = Depends(require_user), db: Session = Depends(get_db),
+    user: User = Depends(require_onboarded_seller), db: Session = Depends(get_db),
 ):
     check_csrf(request, csrf)
     if user.role != "seller":
@@ -1884,7 +1941,7 @@ def product_delete(
 @app.post("/seller/products/{product_id}/publish")
 def product_publish(
     request: Request, product_id: int = Path(ge=1, le=DB_ID_MAX), csrf: str = Form(...),
-    user: User = Depends(require_user), db: Session = Depends(get_db),
+    user: User = Depends(require_onboarded_seller), db: Session = Depends(get_db),
 ):
     check_csrf(request, csrf)
     if user.role != "seller":
@@ -1915,7 +1972,7 @@ def product_publish(
 @app.post("/seller/products/{product_id}/unpublish")
 def product_unpublish(
     request: Request, product_id: int = Path(ge=1, le=DB_ID_MAX), csrf: str = Form(...),
-    user: User = Depends(require_user), db: Session = Depends(get_db),
+    user: User = Depends(require_onboarded_seller), db: Session = Depends(get_db),
 ):
     check_csrf(request, csrf)
     if user.role != "seller":
@@ -1941,7 +1998,7 @@ def product_unpublish(
 @app.post("/seller/products/{product_id}/archive")
 def product_archive(
     request: Request, product_id: int = Path(ge=1, le=DB_ID_MAX), csrf: str = Form(...),
-    user: User = Depends(require_user), db: Session = Depends(get_db),
+    user: User = Depends(require_onboarded_seller), db: Session = Depends(get_db),
 ):
     check_csrf(request, csrf)
     if user.role != "seller":
@@ -1965,7 +2022,7 @@ def product_archive(
 @app.post("/seller/products/{product_id}/restore")
 def product_restore(
     request: Request, product_id: int = Path(ge=1, le=DB_ID_MAX), csrf: str = Form(...),
-    user: User = Depends(require_user), db: Session = Depends(get_db),
+    user: User = Depends(require_onboarded_seller), db: Session = Depends(get_db),
 ):
     check_csrf(request, csrf)
     if user.role != "seller":
@@ -2005,7 +2062,7 @@ def product_restore(
 async def product_image_replace(
     request: Request, product_id: int = Path(ge=1, le=DB_ID_MAX),
     image_id: int = Path(ge=1, le=DB_ID_MAX), image: UploadFile | None = File(None),
-    csrf: str = Form(...), user: User = Depends(require_user), db: Session = Depends(get_db),
+    csrf: str = Form(...), user: User = Depends(require_onboarded_seller), db: Session = Depends(get_db),
 ):
     check_csrf(request, csrf)
     if user.role != "seller":
@@ -2060,7 +2117,7 @@ async def product_image_replace(
 def product_image_remove(
     request: Request, product_id: int = Path(ge=1, le=DB_ID_MAX),
     image_id: int = Path(ge=1, le=DB_ID_MAX), csrf: str = Form(...),
-    user: User = Depends(require_user), db: Session = Depends(get_db),
+    user: User = Depends(require_onboarded_seller), db: Session = Depends(get_db),
 ):
     check_csrf(request, csrf)
     if user.role != "seller":
@@ -2100,7 +2157,7 @@ def product_image_remove(
 def product_image_move(
     request: Request, product_id: int = Path(ge=1, le=DB_ID_MAX),
     image_id: int = Path(ge=1, le=DB_ID_MAX), direction: str = Form(...),
-    csrf: str = Form(...), user: User = Depends(require_user), db: Session = Depends(get_db),
+    csrf: str = Form(...), user: User = Depends(require_onboarded_seller), db: Session = Depends(get_db),
 ):
     check_csrf(request, csrf)
     if user.role != "seller":
@@ -2136,7 +2193,7 @@ def product_image_move(
 
 
 @app.get("/seller/inquiries")
-def inbox(request: Request, status: str = "", user: User = Depends(require_user), db: Session = Depends(get_db)):
+def inbox(request: Request, status: str = "", user: User = Depends(require_onboarded_seller), db: Session = Depends(get_db)):
     if user.role != "seller":
         raise HTTPException(404)
     store = owner_store(db, user)
@@ -2150,7 +2207,7 @@ def inbox(request: Request, status: str = "", user: User = Depends(require_user)
 @app.post("/seller/inquiries/{inquiry_id}")
 def inquiry_update(
     request: Request, inquiry_id: int = Path(ge=1, le=DB_ID_MAX), status: str = Form(...),
-    seller_note: str = Form(""), csrf: str = Form(...), user: User = Depends(require_user),
+    seller_note: str = Form(""), csrf: str = Form(...), user: User = Depends(require_onboarded_seller),
     db: Session = Depends(get_db),
 ):
     check_csrf(request, csrf)
