@@ -1,13 +1,13 @@
 {% extends 'base.html' %}
 {% from '_icons.html' import icon %}
-{% block title %}درخواست اشتراک #{{ sub_req.id }} | مدیریت شلف{% endblock %}
+{% block title %}درخواست اشتراک #{{ sub_req.id|fa_digits }} | مدیریت شلف{% endblock %}
 {% block content %}
 {% set active_tab = 'subscriptions' %}
 <section class="section admin-section">
   <div class="form-header admin-detail-header">
     <a class="back-link" href="/admin/subscriptions">{{ icon('arrow-right') }}<span>بازگشت به اشتراک‌ها</span></a>
     <span class="eyebrow">{{ icon('spark') }} بررسی درخواست اشتراک</span>
-    <h1>درخواست <bdi dir="ltr">#{{ sub_req.id }}</bdi></h1>
+    <h1>درخواست <bdi>#{{ sub_req.id|fa_digits }}</bdi></h1>
     <div class="admin-meta admin-detail-meta">
       {{ icon('store') }}<a class="table-link" href="/admin/stores/{{ store.id }}">{{ store.name }}</a>
       <span class="dot">·</span>
@@ -31,10 +31,10 @@
           <div><dt>ایمیل فروشنده</dt><dd dir="ltr">{{ owner.email or '—' }}</dd></div>
           <div><dt>نوع درخواست</dt><dd>{{ subscription_request_kind_labels.get(sub_req.kind, sub_req.kind) }}</dd></div>
           <div><dt>پلن درخواستی</dt><dd>{{ 'حرفه‌ای' if sub_req.plan == 'pro' else sub_req.plan }}</dd></div>
-          <div><dt>تاریخ ثبت</dt><dd dir="ltr">{{ sub_req.created_at.strftime('%Y-%m-%d %H:%M') if sub_req.created_at else '—' }}</dd></div>
+          <div><dt>تاریخ ثبت</dt><dd>{{ sub_req.created_at|jalali_datetime if sub_req.created_at else '—' }}</dd></div>
           <div><dt>وضعیت</dt><dd><span class="badge {{ subscription_request_status_classes.get(sub_req.status, 'badge-hidden') }}">{{ subscription_request_status_labels.get(sub_req.status, sub_req.status) }}</span></dd></div>
           <div><dt>بررسی‌کننده</dt><dd>{{ sub_req.reviewed_by.full_name if sub_req.reviewed_by else '—' }}</dd></div>
-          <div><dt>تاریخ بررسی</dt><dd dir="ltr">{{ sub_req.reviewed_at.strftime('%Y-%m-%d %H:%M') if sub_req.reviewed_at else '—' }}</dd></div>
+          <div><dt>تاریخ بررسی</dt><dd>{{ sub_req.reviewed_at|jalali_datetime if sub_req.reviewed_at else '—' }}</dd></div>
           <div>
             <dt>یادداشت مدیریت</dt>
             <dd class="admin-note-text">{{ sub_req.admin_note if sub_req.admin_note else 'یادداشتی ثبت نشده است.' }}</dd>
@@ -124,15 +124,15 @@
         </div>
         <dl class="admin-dl">
           <div><dt>پلن مؤثر</dt><dd><span class="badge {{ 'badge-pro' if is_pro else 'badge-free' }}">{{ 'حرفه‌ای' if is_pro else 'رایگان' }}</span>{% if expired_pro %} <span class="badge badge-disabled">منقضی‌شده</span>{% endif %}</dd></div>
-          <div><dt>محصولات فعال</dt><dd>{{ usage }} از {{ 'نامحدود' if is_pro else '۱۰' }}</dd></div>
-          <div><dt>شروع دوره فعال</dt><dd dir="ltr">{{ current_sub.starts_at.strftime('%Y-%m-%d %H:%M') if current_sub and current_sub.starts_at else '—' }}</dd></div>
+          <div><dt>محصولات فعال</dt><dd>{{ usage|fa_number }} از {{ 'نامحدود' if is_pro else '۱۰' }}</dd></div>
+          <div><dt>شروع دوره فعال</dt><dd>{{ current_sub.starts_at|jalali_datetime if current_sub and current_sub.starts_at else '—' }}</dd></div>
           <div>
             <dt>پایان دوره</dt>
-            <dd dir="ltr">
+            <dd>
               {% if is_pro and current_sub %}
-                {{ current_sub.ends_at.strftime('%Y-%m-%d %H:%M') if current_sub.ends_at else 'نامحدود' }}
+                {{ current_sub.ends_at|jalali_datetime if current_sub.ends_at else 'نامحدود' }}
               {% elif expired_pro and last_pro_sub and last_pro_sub.ends_at %}
-                {{ last_pro_sub.ends_at.strftime('%Y-%m-%d %H:%M') }} (منقضی)
+                {{ last_pro_sub.ends_at|jalali_datetime }} (منقضی)
               {% else %}
                 —
               {% endif %}
@@ -153,10 +153,10 @@
           {% for sub in subscriptions %}
           <li class="admin-list-item">
             <div class="admin-list-main">
-              <b>{{ 'حرفه‌ای' if sub.plan == 'pro' else 'رایگان' }} <span class="muted">#{{ sub.id }}</span></b>
+              <b>{{ 'حرفه‌ای' if sub.plan == 'pro' else 'رایگان' }} <span class="muted">#{{ sub.id|fa_digits }}</span></b>
               <small>
-                شروع: <bdi dir="ltr">{{ sub.starts_at.strftime('%Y-%m-%d') if sub.starts_at else '—' }}</bdi>
-                {% if sub.ends_at %} · پایان: <bdi dir="ltr">{{ sub.ends_at.strftime('%Y-%m-%d') }}</bdi>{% endif %}
+                شروع: <bdi>{{ sub.starts_at|jalali_date if sub.starts_at else '—' }}</bdi>
+                {% if sub.ends_at %} · پایان: <bdi>{{ sub.ends_at|jalali_date }}</bdi>{% endif %}
               </small>
             </div>
             <span class="badge {{ 'badge-active' if sub.status == 'active' else 'badge-hidden' }}">{{ {'active': 'فعال', 'expired': 'منقضی', 'cancelled': 'لغوشده'}.get(sub.status, sub.status) }}</span>
@@ -178,7 +178,7 @@
           <li class="admin-list-item">
             <div class="admin-list-main">
               <b>{{ action_labels.get(item.log.action, item.log.action) }}</b>
-              <small>{{ item.actor.full_name if item.actor else 'سیستم' }}{% if item.log.created_at %} · <bdi dir="ltr">{{ item.log.created_at.strftime('%Y-%m-%d %H:%M') }}</bdi>{% endif %}</small>
+              <small>{{ item.actor.full_name if item.actor else 'سیستم' }}{% if item.log.created_at %} · <bdi>{{ item.log.created_at|jalali_datetime }}</bdi>{% endif %}</small>
             </div>
           </li>
           {% endfor %}

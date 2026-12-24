@@ -31,7 +31,7 @@
         {% if product.images|length > 1 %}
         <div class="thumbs">
           {% for img in product.images[1:5] %}
-            <img src="/media/{{ img.storage_key }}" alt="{{ product.title }} - تصویر {{ loop.index + 1 }}" loading="lazy">
+            <img src="/media/{{ img.storage_key }}" alt="{{ product.title }} - تصویر {{ (loop.index + 1)|fa_number }}" loading="lazy">
           {% endfor %}
         </div>
         {% endif %}
@@ -45,7 +45,7 @@
       {{ contact_links(store) }}
       <p class="product-desc">{{ product.description }}</p>
       <div class="price-row">
-        <h2 class="price">{{ '{:,}'.format(product.price_toman) }} تومان</h2>
+        <h2 class="price">{{ product.price_toman|toman }}</h2>
         {% if product.is_available %}
           <span class="status"><span class="status-dot"></span>موجود</span>
         {% else %}

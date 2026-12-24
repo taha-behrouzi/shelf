@@ -1735,7 +1735,7 @@ def product_edit_page(
 
 @app.post("/seller/products/new")
 async def product_create(
-    request: Request, title: str = Form(...), description: str = Form(""), price_toman: int = Form(...),
+    request: Request, title: str = Form(...), description: str = Form(""), price_toman: str = Form(...),
     category_id: int = Form(...), sku: str = Form(""), is_available: bool = Form(False),
     status: str = Form("published"), csrf: str = Form(...), images: list[UploadFile] = File(...),
     user: User = Depends(require_onboarded_seller), db: Session = Depends(get_db),
@@ -1749,9 +1749,12 @@ async def product_create(
     cats = db.scalars(select(Category)).all()
     if status not in PRODUCT_CREATE_STATUSES:
         return product_form_page(request, cats, error="وضعیت محصول معتبر نیست.")
+    try:
+        price_value = parse_price_toman(price_toman)
+    except ValueError:
+        return product_form_page(request, cats, error="اطلاعات محصول یا تعداد تصاویر معتبر نیست.")
     if (
         len(title.strip()) < 1 or len(title) > 160 or len(description) > 5000
-        or price_toman <= 0 or price_toman > MAX_PRICE_TOMAN
         or not valid_category_id(category_id) or not db.get(Category, category_id)
         or not 1 <= len(images) <= 5
     ):
@@ -1775,7 +1778,7 @@ async def product_create(
             keys.append((key, size))
         p = Product(
             store_id=store.id, category_id=category_id, title=title.strip(),
-            description=description.strip(), price_toman=price_toman, sku=sku_value,
+            description=description.strip(), price_toman=price_value, sku=sku_value,
             is_available=is_available, status=status,
         )
         db.add(p)
@@ -1806,7 +1809,7 @@ async def product_create(
 @app.post("/seller/products/{product_id}/edit")
 async def product_update(
     request: Request, product_id: int = Path(ge=1, le=DB_ID_MAX),
-    title: str = Form(...), description: str = Form(""), price_toman: int = Form(...),
+    title: str = Form(...), description: str = Form(""), price_toman: str = Form(...),
     category_id: int = Form(...), sku: str = Form(""), is_available: bool = Form(False),
     csrf: str = Form(...), remove_image_ids: list[int] | None = Form(None),
     images: list[UploadFile] | None = File(None), user: User = Depends(require_onboarded_seller),
@@ -1837,9 +1840,12 @@ async def product_update(
         return product_form_page(request, cats, product=product, error="تصویر انتخاب‌شده برای حذف معتبر نیست.")
     removed_images = [img for img in existing if img.id in remove_ids]
     remaining = [img for img in existing if img.id not in remove_ids]
+    try:
+        price_value = parse_price_toman(price_toman)
+    except ValueError:
+        return product_form_page(request, cats, product=product, error="اطلاعات محصول یا تعداد تصاویر معتبر نیست.")
     if (
         len(title.strip()) < 1 or len(title) > 160 or len(description) > 5000
-        or price_toman <= 0 or price_toman > MAX_PRICE_TOMAN
         or not valid_category_id(category_id) or db.get(Category, category_id) is None
         or not 1 <= len(remaining) + len(new_uploads) <= 5
     ):
@@ -1860,7 +1866,7 @@ async def product_update(
             keys.append((key, size))
         product.title = title.strip()
         product.description = description.strip()
-        product.price_toman = price_toman
+        product.price_toman = price_value
         product.category_id = category_id
         product.sku = sku_value
         product.is_available = is_available
@@ -2227,16 +2233,16 @@ def inquiry_update(
 @app.get("/catalog")
 def catalog(
     request: Request, q: str = "", category: str = "", availability: str = "",
-    min_price: int | None = None, max_price: int | None = None, page_num: int = 1,
+    min_price: str = "", max_price: str = "", page_num: int = 1,
     db: Session = Depends(get_db),
 ):
     q = q.strip()[:MAX_SEARCH_LENGTH]
     category = category.strip()[:40]
     availability = availability if availability in {"available", "unavailable"} else ""
-    if min_price is not None:
-        min_price = max(0, min(min_price, MAX_PRICE_TOMAN))
-    if max_price is not None:
-        max_price = max(0, min(max_price, MAX_PRICE_TOMAN))
+    min_price_value = parse_optional_price(min_price)
+    max_price_value = parse_optional_price(max_price)
+    min_price = min_price_value
+    max_price = max_price_value
     query = select(Product).join(Store).join(User, User.id == Store.owner_user_id).options(
         joinedload(Product.images), joinedload(Product.store), joinedload(Product.category)
     ).where(
@@ -2270,7 +2276,7 @@ def catalog(
     })
     return page(
         request, "public/catalog.html", products=items, q=q, categories=cats, category=category,
-        availability=availability, min_price=min_price, max_price=max_price,
+        availability=availability, min_price=min_price, max_price=max_price, total=total,
         page_num=page_num, pages=pages, pagination_query=pagination_query,
     )
 
@@ -2485,7 +2491,7 @@ def admin_stores(
         inq_total, inq_new = inq_counts.get(store.id, (0, 0))
         ends_label = None
         if is_pro and sub is not None:
-            ends_label = as_utc(sub.ends_at).strftime("%Y-%m-%d") if sub.ends_at else "نامحدود"
+            ends_label = format_jalali_date(sub.ends_at) if sub.ends_at else "نامحدود"
         cards.append({
             "store": store, "sub": sub, "pro": is_pro, "expired_pro": store.id in expired_pro_ids,
             "ends_label": ends_label,
@@ -2561,12 +2567,12 @@ def admin_store_detail(
     ends_label = None
     if is_pro:
         if current_sub is not None and current_sub.ends_at is not None:
-            ends_label = as_utc(current_sub.ends_at).strftime("%Y-%m-%d %H:%M")
+            ends_label = format_jalali_datetime(current_sub.ends_at)
         else:
             ends_label = "نامحدود"
     expired_end_label = None
     if expired_pro and last_pro_sub is not None and last_pro_sub.ends_at is not None:
-        expired_end_label = as_utc(last_pro_sub.ends_at).strftime("%Y-%m-%d %H:%M")
+        expired_end_label = format_jalali_datetime(last_pro_sub.ends_at)
     return page(
         request, "admin/store_detail.html", store=store, owner_active=store.owner.is_active,
         onboarded=store.onboarding_completed_at is not None,
@@ -3181,18 +3187,19 @@ def inquire(
         raise HTTPException(404)
     email_value = email.strip()
     instagram_value = instagram.strip().removeprefix("@").lower()
+    phone_value = normalize_digits(phone).strip()
     if (
         len(name.strip()) < 2 or len(name) > 120 or len(message.strip()) < 1 or len(message) > 2000
-        or len(instagram_value) > 60 or len(phone.strip()) > 20 or len(email_value) > 254
+        or len(instagram_value) > 60 or len(phone_value) > 20 or len(email_value) > 254
         or (email_value and not re.fullmatch(r"[^@\s]+@[^@\s]+\.[^@\s]+", email_value))
-        or (not instagram_value and not phone.strip())
+        or (not instagram_value and not phone_value)
     ):
         raise HTTPException(400, "اطلاعات فرم معتبر نیست.")
     item = Inquiry(
         store_id=store.id, product_id=p.id, product_title_snapshot=p.title,
         product_price_snapshot_toman=p.price_toman, customer_name=name.strip(),
         customer_instagram=instagram_value or None,
-        customer_phone=phone.strip() or None, customer_email=email_value or None,
+        customer_phone=phone_value or None, customer_email=email_value or None,
         message=message.strip(), status="new",
     )
     db.add(item)

@@ -19,7 +19,7 @@
     <article class="inquiry-item">
       <div class="inquiry-head">
         <div>
-          <span class="eyebrow">{{ icon('clock') }} {% if i.created_at %}<bdi dir="ltr">{{ i.created_at.strftime('%Y-%m-%d %H:%M') }}</bdi>{% endif %}</span>
+          <span class="eyebrow">{{ icon('clock') }} {% if i.created_at %}<bdi>{{ i.created_at|jalali_datetime }}</bdi>{% endif %}</span>
           <h2>{{ i.product_title_snapshot }}</h2>
           <small class="muted">{{ i.customer_name }}</small>
         </div>

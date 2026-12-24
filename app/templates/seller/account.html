@@ -17,9 +17,9 @@
       <dl class="admin-dl account-summary">
         <div><dt>شناسه فعلی</dt><dd dir="ltr">@{{ account.instagram_handle }}</dd></div>
         <div><dt>ایمیل ورود</dt><dd dir="ltr">{{ account.email or '—' }}</dd></div>
-        <div><dt>نشست‌های فعال</dt><dd>{{ active_sessions }}</dd></div>
-        <div><dt>تاریخ عضویت</dt><dd dir="ltr">{{ account.created_at.strftime('%Y-%m-%d') if account.created_at else '—' }}</dd></div>
-        <div><dt>آخرین ورود</dt><dd dir="ltr">{{ account.last_login_at.strftime('%Y-%m-%d %H:%M') if account.last_login_at else '—' }}</dd></div>
+        <div><dt>نشست‌های فعال</dt><dd>{{ active_sessions|fa_number }}</dd></div>
+        <div><dt>تاریخ عضویت</dt><dd>{{ account.created_at|jalali_date if account.created_at else '—' }}</dd></div>
+        <div><dt>آخرین ورود</dt><dd>{{ account.last_login_at|jalali_datetime if account.last_login_at else '—' }}</dd></div>
       </dl>
       <form class="settings-form account-form" method="post" action="/seller/account/profile">
         <input type="hidden" name="csrf" value="{{ csrf }}">

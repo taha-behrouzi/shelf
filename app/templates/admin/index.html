@@ -22,42 +22,42 @@
   <div class="kpi-grid">
     <a class="kpi-card" href="/admin/stores">
       <span class="kpi-label">{{ icon('store') }} فروشگاه‌ها</span>
-      <b class="kpi-value">{{ stats.total_stores }}</b>
-      <span class="kpi-note">{{ stats.public_stores }} عمومی · {{ stats.pending_stores }} در انتظار تکمیل راه‌اندازی</span>
+      <b class="kpi-value">{{ stats.total_stores|fa_number }}</b>
+      <span class="kpi-note">{{ stats.public_stores|fa_number }} عمومی · {{ stats.pending_stores|fa_number }} در انتظار تکمیل راه‌اندازی</span>
     </a>
     <a class="kpi-card" href="/admin/users?role=seller">
       <span class="kpi-label">{{ icon('user') }} فروشندگان</span>
-      <b class="kpi-value">{{ stats.total_sellers }}</b>
-      <span class="kpi-note">{{ stats.active_sellers }} فعال · {{ stats.total_sellers - stats.active_sellers }} غیرفعال</span>
+      <b class="kpi-value">{{ stats.total_sellers|fa_number }}</b>
+      <span class="kpi-note">{{ stats.active_sellers|fa_number }} فعال · {{ (stats.total_sellers - stats.active_sellers)|fa_number }} غیرفعال</span>
     </a>
     <a class="kpi-card" href="/admin/stores?plan=pro">
       <span class="kpi-label">{{ icon('spark') }} اشتراک حرفه‌ای فعال</span>
-      <b class="kpi-value">{{ stats.active_pro }}</b>
-      <span class="kpi-note">{{ stats.free_stores }} فروشگاه رایگان یا بدون پلن فعال</span>
+      <b class="kpi-value">{{ stats.active_pro|fa_number }}</b>
+      <span class="kpi-note">{{ stats.free_stores|fa_number }} فروشگاه رایگان یا بدون پلن فعال</span>
     </a>
     <a class="kpi-card" href="/admin/stores?plan=expired">
       <span class="kpi-label">{{ icon('clock') }} حرفه‌ای منقضی‌شده</span>
-      <b class="kpi-value">{{ stats.expired_pro }}</b>
+      <b class="kpi-value">{{ stats.expired_pro|fa_number }}</b>
       <span class="kpi-note">فروشگاه‌هایی که اشتراک حرفه‌ای آن‌ها پایان یافته است</span>
     </a>
     <a class="kpi-card" href="/admin/subscriptions?status=pending">
       <span class="kpi-label">{{ icon('spark') }} درخواست‌های اشتراک</span>
-      <b class="kpi-value">{{ stats.pending_subscription_requests }}</b>
+      <b class="kpi-value">{{ stats.pending_subscription_requests|fa_number }}</b>
       <span class="kpi-note">درخواست در انتظار بررسی مدیریت</span>
     </a>
     <a class="kpi-card" href="/catalog">
       <span class="kpi-label">{{ icon('package') }} محصولات فعال</span>
-      <b class="kpi-value">{{ stats.active_products }}</b>
+      <b class="kpi-value">{{ stats.active_products|fa_number }}</b>
       <span class="kpi-note">محصولات فعال ثبت‌شده در فروشگاه‌ها</span>
     </a>
     <div class="kpi-card">
       <span class="kpi-label">{{ icon('inbox') }} درخواست‌های مشتریان</span>
-      <b class="kpi-value">{{ stats.total_inquiries }}</b>
-      <span class="kpi-note">{{ stats.new_inquiries }} درخواست جدید در انتظار پاسخ</span>
+      <b class="kpi-value">{{ stats.total_inquiries|fa_number }}</b>
+      <span class="kpi-note">{{ stats.new_inquiries|fa_number }} درخواست جدید در انتظار پاسخ</span>
     </div>
     <a class="kpi-card" href="/admin/stores?onboarding=pending">
       <span class="kpi-label">{{ icon('clock') }} در انتظار تکمیل راه‌اندازی</span>
-      <b class="kpi-value">{{ stats.pending_stores }}</b>
+      <b class="kpi-value">{{ stats.pending_stores|fa_number }}</b>
       <span class="kpi-note">فروشگاه‌هایی که هنوز عمومی نشده‌اند</span>
     </a>
   </div>
@@ -94,10 +94,10 @@
           <h2>{{ icon('spark') }} ترکیب پلن فروشگاه‌ها</h2>
         </div>
         <div class="plan-split">
-          <div><small>حرفه‌ای فعال</small><b>{{ stats.active_pro }}</b></div>
-          <div><small>رایگان / بدون پلن فعال</small><b>{{ stats.free_stores }}</b></div>
+          <div><small>حرفه‌ای فعال</small><b>{{ stats.active_pro|fa_number }}</b></div>
+          <div><small>رایگان / بدون پلن فعال</small><b>{{ stats.free_stores|fa_number }}</b></div>
         </div>
-        <progress class="meter" max="{{ stats.total_stores if stats.total_stores > 0 else 1 }}" value="{{ stats.active_pro }}">{{ stats.active_pro }} از {{ stats.total_stores }}</progress>
+        <progress class="meter" max="{{ stats.total_stores if stats.total_stores > 0 else 1 }}" value="{{ stats.active_pro }}">{{ stats.active_pro|fa_number }} از {{ stats.total_stores|fa_number }}</progress>
         <p class="panel-note plan-note">اشتراک‌های حرفه‌ای منقضی‌شده در بخش رایگان شمرده می‌شوند و با نخستین بازدید فروشنده به‌صورت خودکار به پلن رایگان تبدیل می‌شوند.</p>
       </section>
     </div>
@@ -113,7 +113,7 @@
         <li class="admin-list-item">
           <div class="admin-list-main">
             <b>{{ action_labels.get(item.log.action, item.log.action) }}</b>
-            <small>{{ item.actor.full_name if item.actor else 'سیستم' }}{% if item.log.created_at %} · <bdi dir="ltr">{{ item.log.created_at.strftime('%Y-%m-%d %H:%M') }}</bdi>{% endif %}</small>
+            <small>{{ item.actor.full_name if item.actor else 'سیستم' }}{% if item.log.created_at %} · <bdi>{{ item.log.created_at|jalali_datetime }}</bdi>{% endif %}</small>
           </div>
           <code class="audit-entity" dir="ltr">{{ item.log.entity_type }}#{{ item.log.entity_id }}</code>
         </li>

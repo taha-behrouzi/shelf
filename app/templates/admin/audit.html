@@ -34,19 +34,19 @@
 
   <div class="results-bar">
     <span class="eyebrow">نتیجه‌ها</span>
-    <span class="result-query">{{ total }} رویداد</span>
+    <span class="result-query">{{ total|fa_number }} رویداد</span>
   </div>
 
   {% if items %}
   <div class="admin-table-wrap">
     <table class="admin-table admin-audit-table">
       <thead>
-        <tr><th>زمان (UTC)</th><th>رویداد</th><th>اقدام‌کننده</th><th>موجودیت</th></tr>
+        <tr><th>زمان (به وقت تهران)</th><th>رویداد</th><th>اقدام‌کننده</th><th>موجودیت</th></tr>
       </thead>
       <tbody>
         {% for item in items %}
         <tr>
-          <td><bdi dir="ltr">{{ item.log.created_at.strftime('%Y-%m-%d %H:%M:%S') if item.log.created_at else '—' }}</bdi></td>
+          <td><bdi>{{ item.log.created_at|jalali_datetime(seconds=true) if item.log.created_at else '—' }}</bdi></td>
           <td>
             <span class="cell-main">{{ action_labels.get(item.log.action, item.log.action) }}</span>
             <span class="cell-sub" dir="ltr">{{ item.log.action }}</span>
@@ -78,7 +78,7 @@
   {% if pages > 1 %}
   <nav class="pagination" aria-label="صفحه‌بندی">
     {% for n in range(1, pages + 1) %}
-      <a href="?{{ pagination_query }}{% if pagination_query %}&{% endif %}page_num={{ n }}" {% if n == page_num %}aria-current="page"{% endif %}>{{ n }}</a>
+      <a href="?{{ pagination_query }}{% if pagination_query %}&{% endif %}page_num={{ n }}" {% if n == page_num %}aria-current="page"{% endif %}>{{ n|fa_number }}</a>
     {% endfor %}
   </nav>
   {% endif %}

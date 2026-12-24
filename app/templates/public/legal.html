@@ -16,7 +16,7 @@
     <div class="legal-body">
       {% for para in paragraphs %}
       <article class="legal-item">
-        <span class="legal-num">{{ '%02d'|format(loop.index) }}</span>
+        <span class="legal-num">{{ '%02d'|format(loop.index)|fa_digits }}</span>
         <p>{{ para }}</p>
       </article>
       {% endfor %}

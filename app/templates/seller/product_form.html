@@ -12,7 +12,7 @@
     {% if is_edit %}
     <div class="badge-row edit-status-row">
       <span class="badge {{ product_status_classes.get(product.status, 'badge-hidden') }}">{{ icon('eye') }}<span>وضعیت: {{ product_status_labels.get(product.status, product.status) }}</span></span>
-      <span class="muted small-note">{{ product.images|length }} تصویر ثبت‌شده</span>
+      <span class="muted small-note">{{ product.images|length|fa_number }} تصویر ثبت‌شده</span>
     </div>
     {% endif %}
   </div>
@@ -31,8 +31,8 @@
         <div class="existing-images">
           {% for img in product.images %}
           <label class="existing-image">
-            <img src="/media/{{ img.storage_key }}" alt="{{ product.title }} - تصویر {{ loop.index }}">
-            <span class="existing-image-order">تصویر {{ loop.index }}</span>
+            <img src="/media/{{ img.storage_key }}" alt="{{ product.title }} - تصویر {{ loop.index|fa_number }}">
+            <span class="existing-image-order">تصویر {{ loop.index|fa_number }}</span>
             <span class="existing-image-remove"><input type="checkbox" name="remove_image_ids" value="{{ img.id }}"><span>حذف</span></span>
           </label>
           {% endfor %}
@@ -95,30 +95,30 @@
   <section class="panel image-manager" id="images" aria-label="مدیریت تصاویر محصول">
     <div class="panel-head">
       <h2>{{ icon('camera') }} مدیریت تصاویر محصول</h2>
-      <span class="eyebrow">{{ product.images|length }} تصویر از حداکثر ۵</span>
+      <span class="eyebrow">{{ product.images|length|fa_number }} تصویر از حداکثر ۵</span>
     </div>
     <p class="panel-note">تصویر اول به‌عنوان تصویر اصلی محصول نمایش داده می‌شود. با دکمه‌های بالا و پایین ترتیب را تغییر بده، هر تصویر را جایگزین کن یا حذف کن. برای افزودن تصویر جدید از فرم بالا استفاده کن.</p>
     <ol class="image-manager-list">
       {% for img in product.images %}
       <li class="image-manager-item">
         <div class="image-manager-thumb">
-          <img src="/media/{{ img.storage_key }}" alt="{{ product.title }} - تصویر {{ loop.index }}" loading="lazy">
-          <span class="image-position">{{ loop.index }}</span>
+          <img src="/media/{{ img.storage_key }}" alt="{{ product.title }} - تصویر {{ loop.index|fa_number }}" loading="lazy">
+          <span class="image-position">{{ loop.index|fa_number }}</span>
         </div>
         <div class="image-manager-body">
           <div class="image-manager-head">
-            <b>تصویر {{ loop.index }}{% if loop.first %} <span class="muted">(تصویر اصلی)</span>{% endif %}</b>
+            <b>تصویر {{ loop.index|fa_number }}{% if loop.first %} <span class="muted">(تصویر اصلی)</span>{% endif %}</b>
             {% if product.images|length > 1 %}
             <div class="image-order-actions">
               <form method="post" action="/seller/products/{{ product.id }}/images/{{ img.id }}/move">
                 <input type="hidden" name="csrf" value="{{ csrf }}">
                 <input type="hidden" name="direction" value="up">
-                <button class="btn ghost small" type="submit" {% if loop.first %}disabled{% endif %} aria-label="انتقال تصویر {{ loop.index }} به بالا">{{ icon('arrow-up') }}<span>بالا</span></button>
+                <button class="btn ghost small" type="submit" {% if loop.first %}disabled{% endif %} aria-label="انتقال تصویر {{ loop.index|fa_number }} به بالا">{{ icon('arrow-up') }}<span>بالا</span></button>
               </form>
               <form method="post" action="/seller/products/{{ product.id }}/images/{{ img.id }}/move">
                 <input type="hidden" name="csrf" value="{{ csrf }}">
                 <input type="hidden" name="direction" value="down">
-                <button class="btn ghost small" type="submit" {% if loop.last %}disabled{% endif %} aria-label="انتقال تصویر {{ loop.index }} به پایین">{{ icon('arrow-down') }}<span>پایین</span></button>
+                <button class="btn ghost small" type="submit" {% if loop.last %}disabled{% endif %} aria-label="انتقال تصویر {{ loop.index|fa_number }} به پایین">{{ icon('arrow-down') }}<span>پایین</span></button>
               </form>
             </div>
             {% endif %}
@@ -127,7 +127,7 @@
             <form class="image-replace-form" method="post" action="/seller/products/{{ product.id }}/images/{{ img.id }}/replace" enctype="multipart/form-data">
               <input type="hidden" name="csrf" value="{{ csrf }}">
               <label class="field">
-                <span>فایل جایگزین برای تصویر {{ loop.index }}</span>
+                <span>فایل جایگزین برای تصویر {{ loop.index|fa_number }}</span>
                 <input name="image" type="file" accept="image/jpeg,image/png,image/webp" required>
               </label>
               <button class="btn ghost small" type="submit">{{ icon('refresh') }}<span>جایگزینی تصویر</span></button>

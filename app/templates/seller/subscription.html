@@ -21,21 +21,21 @@
     </div>
     <div class="stat">
       <small>شروع و پایان دوره</small>
-      <b class="subscription-date-value" dir="ltr">
-        {% if display_sub and display_sub.starts_at %}{{ display_sub.starts_at.strftime('%Y-%m-%d') }}{% else %}—{% endif %}
+      <b class="subscription-date-value">
+        {% if display_sub and display_sub.starts_at %}{{ display_sub.starts_at|jalali_date }}{% else %}—{% endif %}
         {% if is_pro and display_sub and not display_sub.ends_at %}
         <span class="subscription-date-sep">·</span> نامحدود
         {% elif display_sub and display_sub.ends_at %}
-        <span class="subscription-date-sep">←</span> {{ display_sub.ends_at.strftime('%Y-%m-%d') }}
+        <span class="subscription-date-sep">←</span> {{ display_sub.ends_at|jalali_date }}
         {% endif %}
       </b>
       <span class="stat-tag">
         {% if is_pro and remaining_days is not none %}
-          {{ remaining_days }} روز باقی‌مانده
+          {{ remaining_days|fa_number }} روز باقی‌مانده
         {% elif is_pro %}
           اشتراک حرفه‌ای بدون تاریخ پایان
         {% elif expired_pro and display_sub and display_sub.ends_at %}
-          پایان اشتراک حرفه‌ای: <bdi dir="ltr">{{ display_sub.ends_at.strftime('%Y-%m-%d') }}</bdi>
+          پایان اشتراک حرفه‌ای: <bdi>{{ display_sub.ends_at|jalali_date }}</bdi>
         {% else %}
           پلن رایگان بدون تاریخ پایان
         {% endif %}
@@ -43,10 +43,10 @@
     </div>
     <div class="stat">
       <small>محصولات فعال</small>
-      <b>{{ usage }} <span class="stat-divider">/</span> {{ 'نامحدود' if is_pro else '۱۰' }}</b>
+      <b>{{ usage|fa_number }} <span class="stat-divider">/</span> {{ 'نامحدود' if is_pro else '۱۰' }}</b>
       <span class="stat-tag">{{ 'سقف محصولات فعال نامحدود است' if is_pro else 'سقف پلن رایگان ۱۰ محصول فعال است' }}</span>
       {% if not is_pro %}
-      <progress class="meter subscription-meter" max="{{ free_product_limit }}" value="{{ usage if usage < free_product_limit else free_product_limit }}">{{ usage }} از {{ free_product_limit }}</progress>
+      <progress class="meter subscription-meter" max="{{ free_product_limit }}" value="{{ usage if usage < free_product_limit else free_product_limit }}">{{ usage|fa_number }} از {{ free_product_limit|fa_number }}</progress>
       {% endif %}
     </div>
   </div>
@@ -58,7 +58,7 @@
       <b>اشتراک حرفه‌ای منقضی شده است</b>
       <p>
         {% if last_pro_sub and last_pro_sub.ends_at %}
-        اشتراک حرفه‌ای این فروشگاه در تاریخ <bdi dir="ltr">{{ last_pro_sub.ends_at.strftime('%Y-%m-%d %H:%M') }}</bdi> به پایان رسیده است.
+        اشتراک حرفه‌ای این فروشگاه در تاریخ <bdi>{{ last_pro_sub.ends_at|jalali_datetime }}</bdi> به پایان رسیده است.
         {% else %}
         اشتراک حرفه‌ای این فروشگاه به پایان رسیده است.
         {% endif %}
@@ -75,7 +75,7 @@
       <b>درخواست اشتراک در انتظار بررسی مدیریت است</b>
       <p>
         درخواست {{ subscription_request_kind_labels.get(pending_request.kind, pending_request.kind) }} شما در تاریخ
-        <bdi dir="ltr">{{ pending_request.created_at.strftime('%Y-%m-%d %H:%M') }}</bdi> ثبت شده است.
+        <bdi>{{ pending_request.created_at|jalali_datetime }}</bdi> ثبت شده است.
         پس از هماهنگی پرداخت دستی، مدیریت درخواست را تأیید یا رد می‌کند. تا زمان تأیید، پلن و محدودیت‌های فعلی بدون تغییر باقی می‌مانند.
       </p>
       <form class="subscription-inline-form" method="post" action="/seller/subscription/requests/{{ pending_request.id }}/cancel">
@@ -150,7 +150,7 @@
   <section class="panel subscription-history">
     <div class="panel-head">
       <h2>{{ icon('clock') }} تاریخچه درخواست‌های اشتراک</h2>
-      <span class="eyebrow">{{ requests|length }} درخواست</span>
+      <span class="eyebrow">{{ requests|length|fa_number }} درخواست</span>
     </div>
     {% if requests %}
     <div class="admin-table-wrap">
@@ -167,13 +167,13 @@
         <tbody>
           {% for r in requests %}
           <tr>
-            <td><bdi dir="ltr">{{ r.created_at.strftime('%Y-%m-%d %H:%M') if r.created_at else '—' }}</bdi></td>
+            <td><bdi>{{ r.created_at|jalali_datetime if r.created_at else '—' }}</bdi></td>
             <td>{{ subscription_request_kind_labels.get(r.kind, r.kind) }}</td>
             <td>{{ 'حرفه‌ای' if r.plan == 'pro' else 'رایگان' }}</td>
             <td>
               <span class="badge {{ subscription_request_status_classes.get(r.status, 'badge-hidden') }}">{{ subscription_request_status_labels.get(r.status, r.status) }}</span>
             </td>
-            <td><bdi dir="ltr">{{ r.reviewed_at.strftime('%Y-%m-%d %H:%M') if r.reviewed_at else '—' }}</bdi></td>
+            <td><bdi>{{ r.reviewed_at|jalali_datetime if r.reviewed_at else '—' }}</bdi></td>
           </tr>
           {% endfor %}
         </tbody>

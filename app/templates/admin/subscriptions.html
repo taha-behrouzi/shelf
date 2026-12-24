@@ -20,22 +20,22 @@
   <div class="kpi-grid kpi-grid-4">
     <a class="kpi-card" href="/admin/subscriptions?status=pending">
       <span class="kpi-label">{{ icon('clock') }} در انتظار بررسی</span>
-      <b class="kpi-value">{{ status_counts.get('pending', 0) }}</b>
+      <b class="kpi-value">{{ status_counts.get('pending', 0)|fa_number }}</b>
       <span class="kpi-note">درخواست‌های باز نیازمند تصمیم مدیریت</span>
     </a>
     <a class="kpi-card" href="/admin/subscriptions?status=approved">
       <span class="kpi-label">{{ icon('check') }} تأییدشده</span>
-      <b class="kpi-value">{{ status_counts.get('approved', 0) }}</b>
+      <b class="kpi-value">{{ status_counts.get('approved', 0)|fa_number }}</b>
       <span class="kpi-note">پلن حرفه‌ای فعال یا تمدید شده است</span>
     </a>
     <a class="kpi-card" href="/admin/subscriptions?status=rejected">
       <span class="kpi-label">{{ icon('alert') }} رد یا لغوشده</span>
-      <b class="kpi-value">{{ status_counts.get('rejected', 0) + status_counts.get('cancelled', 0) }}</b>
-      <span class="kpi-note">{{ status_counts.get('rejected', 0) }} ردشده · {{ status_counts.get('cancelled', 0) }} لغوشده توسط فروشنده</span>
+      <b class="kpi-value">{{ (status_counts.get('rejected', 0) + status_counts.get('cancelled', 0))|fa_number }}</b>
+      <span class="kpi-note">{{ status_counts.get('rejected', 0)|fa_number }} ردشده · {{ status_counts.get('cancelled', 0)|fa_number }} لغوشده توسط فروشنده</span>
     </a>
     <a class="kpi-card" href="/admin/stores?plan=expired">
       <span class="kpi-label">{{ icon('clock') }} حرفه‌ای منقضی‌شده</span>
-      <b class="kpi-value">{{ expired_count }}</b>
+      <b class="kpi-value">{{ expired_count|fa_number }}</b>
       <span class="kpi-note">فروشگاه‌های بازگشته به محدودیت پلن رایگان</span>
     </a>
   </div>
@@ -73,7 +73,7 @@
 
   <div class="results-bar">
     <span class="eyebrow">درخواست‌ها</span>
-    <span class="result-query">{{ total }} درخواست</span>
+    <span class="result-query">{{ total|fa_number }} درخواست</span>
   </div>
 
   {% if items %}
@@ -95,18 +95,18 @@
         {% for item in items %}
         {% set r = item.req %}
         <tr>
-          <td><bdi dir="ltr">#{{ r.id }}</bdi></td>
+          <td><bdi>#{{ r.id|fa_digits }}</bdi></td>
           <td>
             <a class="table-link" href="/admin/stores/{{ item.store.id }}">{{ item.store.name }}</a>
             <span class="cell-sub"><code dir="ltr">{{ item.store.slug }}</code> · <bdi dir="ltr">{{ item.owner.instagram_handle or item.owner.email or '—' }}</bdi></span>
           </td>
           <td>{{ subscription_request_kind_labels.get(r.kind, r.kind) }}</td>
           <td>{{ 'حرفه‌ای' if r.plan == 'pro' else 'رایگان' }}</td>
-          <td><bdi dir="ltr">{{ r.created_at.strftime('%Y-%m-%d %H:%M') if r.created_at else '—' }}</bdi></td>
+          <td><bdi>{{ r.created_at|jalali_datetime if r.created_at else '—' }}</bdi></td>
           <td>
             <span class="badge {{ subscription_request_status_classes.get(r.status, 'badge-hidden') }}">{{ subscription_request_status_labels.get(r.status, r.status) }}</span>
           </td>
-          <td><bdi dir="ltr">{{ r.reviewed_at.strftime('%Y-%m-%d %H:%M') if r.reviewed_at else '—' }}</bdi></td>
+          <td><bdi>{{ r.reviewed_at|jalali_datetime if r.reviewed_at else '—' }}</bdi></td>
           <td>
             <a class="link-arrow" href="/admin/subscriptions/requests/{{ r.id }}"><span>{{ 'بررسی درخواست' if r.status == 'pending' else 'مشاهده جزئیات' }}</span>{{ icon('arrow-left') }}</a>
           </td>
@@ -126,7 +126,7 @@
   {% if pages > 1 %}
   <nav class="pagination" aria-label="صفحه‌بندی">
     {% for n in range(1, pages + 1) %}
-      <a href="?{{ pagination_query }}{% if pagination_query %}&{% endif %}page_num={{ n }}" {% if n == page_num %}aria-current="page"{% endif %}>{{ n }}</a>
+      <a href="?{{ pagination_query }}{% if pagination_query %}&{% endif %}page_num={{ n }}" {% if n == page_num %}aria-current="page"{% endif %}>{{ n|fa_number }}</a>
     {% endfor %}
   </nav>
   {% endif %}
@@ -135,7 +135,7 @@
     <div class="admin-panel-head">
       <h2>{{ icon('clock') }} فروشگاه‌های با اشتراک حرفه‌ای منقضی‌شده</h2>
       <div class="admin-card-links">
-        <span class="eyebrow">{{ expired_count }} فروشگاه</span>
+        <span class="eyebrow">{{ expired_count|fa_number }} فروشگاه</span>
         <a class="link-arrow" href="/admin/stores?plan=expired"><span>مشاهده در فروشگاه‌ها</span>{{ icon('arrow-left') }}</a>
       </div>
     </div>
@@ -146,7 +146,7 @@
           <tr>
             <th>فروشگاه</th>
             <th>مالک</th>
-            <th>پایان اشتراک حرفه‌ای (UTC)</th>
+            <th>پایان اشتراک حرفه‌ای</th>
             <th>وضعیت فعلی</th>
             <th>عملیات</th>
           </tr>
@@ -162,7 +162,7 @@
               {{ item.owner.full_name }}
               <span class="cell-sub"><bdi dir="ltr">{{ item.owner.instagram_handle or item.owner.email or '—' }}</bdi></span>
             </td>
-            <td><bdi dir="ltr">{{ item.ended_at.strftime('%Y-%m-%d %H:%M') if item.ended_at else '—' }}</bdi></td>
+            <td><bdi>{{ item.ended_at|jalali_datetime if item.ended_at else '—' }}</bdi></td>
             <td><span class="badge badge-free">رایگان</span></td>
             <td><a class="link-arrow" href="/admin/stores/{{ item.store.id }}"><span>مدیریت فروشگاه</span>{{ icon('arrow-left') }}</a></td>
           </tr>

@@ -31,11 +31,11 @@
     </div>
     <div class="stat">
       <small>محصول فعال</small>
-      <b>{{ products|length }} <span class="stat-divider">/</span> {{ 'نامحدود' if is_pro else '۱۰' }}</b>
+      <b>{{ products|length|fa_number }} <span class="stat-divider">/</span> {{ 'نامحدود' if is_pro else '۱۰' }}</b>
     </div>
     <div class="stat">
       <small>درخواست‌های اخیر</small>
-      <b>{{ inquiries|length }}</b>
+      <b>{{ inquiries|length|fa_number }}</b>
     </div>
   </div>
 
@@ -65,7 +65,7 @@
         <ul class="mini-inquiries">
           {% for i in inquiries %}
           <li>
-            <div><b>{{ i.product_title_snapshot }}</b><small>{{ i.customer_name }}{% if i.created_at %} · <bdi dir="ltr">{{ i.created_at.strftime('%Y-%m-%d') }}</bdi>{% endif %}</small></div>
+            <div><b>{{ i.product_title_snapshot }}</b><small>{{ i.customer_name }}{% if i.created_at %} · <bdi>{{ i.created_at|jalali_date }}</bdi>{% endif %}</small></div>
             <span class="badge badge-{{ i.status }}">{{ status_labels.get(i.status, i.status) }}</span>
           </li>
           {% endfor %}

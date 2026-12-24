@@ -11,7 +11,7 @@
     <div class="admin-meta admin-detail-meta">
       {{ icon('link') }}<code dir="ltr">{{ store.slug }}</code>
       <span class="dot">·</span>
-      {{ icon('clock') }}<span dir="ltr">{{ store.created_at.strftime('%Y-%m-%d') if store.created_at else '—' }}</span>
+      {{ icon('clock') }}<span>{{ store.created_at|jalali_date if store.created_at else '—' }}</span>
     </div>
   </div>
 
@@ -31,18 +31,18 @@
   <div class="kpi-grid kpi-grid-4">
     <div class="kpi-card">
       <span class="kpi-label">{{ icon('package') }} محصولات فعال</span>
-      <b class="kpi-value">{{ active_products }}</b>
-      <span class="kpi-note">از {{ products|length }} محصول ثبت‌شده</span>
+      <b class="kpi-value">{{ active_products|fa_number }}</b>
+      <span class="kpi-note">از {{ products|length|fa_number }} محصول ثبت‌شده</span>
     </div>
     <div class="kpi-card">
       <span class="kpi-label">{{ icon('inbox') }} درخواست‌ها</span>
-      <b class="kpi-value">{{ inquiry_total }}</b>
-      <span class="kpi-note">{{ inquiry_counts.new }} جدید · {{ inquiry_counts.answered }} پاسخ‌داده‌شده · {{ inquiry_counts.resolved }} بسته‌شده</span>
+      <b class="kpi-value">{{ inquiry_total|fa_number }}</b>
+      <span class="kpi-note">{{ inquiry_counts.new|fa_number }} جدید · {{ inquiry_counts.answered|fa_number }} پاسخ‌داده‌شده · {{ inquiry_counts.resolved|fa_number }} بسته‌شده</span>
     </div>
     <div class="kpi-card">
       <span class="kpi-label">{{ icon('spark') }} پلن فعلی</span>
       <b class="kpi-value kpi-value-text">{{ 'حرفه‌ای' if is_pro else ('رایگان (منقضی)' if expired_pro else 'رایگان') }}</b>
-      <span class="kpi-note">{% if is_pro %}پایان: <bdi dir="ltr">{{ ends_label }}</bdi>{% if remaining_days is not none %} · {{ remaining_days }} روز باقی‌مانده{% endif %}{% elif expired_pro %}پایان قبلی: <bdi dir="ltr">{{ expired_end_label or '—' }}</bdi>{% else %}تا ۱۰ محصول فعال{% endif %}</span>
+      <span class="kpi-note">{% if is_pro %}پایان: <bdi>{{ ends_label }}</bdi>{% if remaining_days is not none %} · {{ remaining_days|fa_number }} روز باقی‌مانده{% endif %}{% elif expired_pro %}پایان قبلی: <bdi>{{ expired_end_label or '—' }}</bdi>{% else %}تا ۱۰ محصول فعال{% endif %}</span>
     </div>
     <div class="kpi-card">
       <span class="kpi-label">{{ icon('user') }} مالک فروشگاه</span>
@@ -63,12 +63,12 @@
           <b>{{ 'حرفه‌ای فعال' if is_pro else ('حرفه‌ای منقضی‌شده' if expired_pro else 'رایگان فعال') }}</b>
           <small>
             {% if is_pro and current_sub %}
-            شروع: <bdi dir="ltr">{{ current_sub.starts_at.strftime('%Y-%m-%d %H:%M') if current_sub.starts_at else '—' }}</bdi>
-            · پایان: <bdi dir="ltr">{{ ends_label or 'نامحدود' }}</bdi>
+            شروع: <bdi>{{ current_sub.starts_at|jalali_datetime if current_sub.starts_at else '—' }}</bdi>
+            · پایان: <bdi>{{ ends_label or 'نامحدود' }}</bdi>
             {% elif expired_pro and last_pro_sub %}
-            اشتراک حرفه‌ای در <bdi dir="ltr">{{ expired_end_label or '—' }}</bdi> منقضی شده و فروشگاه روی پلن رایگان است.
+            اشتراک حرفه‌ای در <bdi>{{ expired_end_label or '—' }}</bdi> منقضی شده و فروشگاه روی پلن رایگان است.
             {% else %}
-            محدودیت پلن رایگان: ۱۰ محصول فعال؛ مصرف فعلی: {{ active_products }} محصول.
+            محدودیت پلن رایگان: ۱۰ محصول فعال؛ مصرف فعلی: {{ active_products|fa_number }} محصول.
             {% endif %}
           </small>
         </div>
@@ -81,13 +81,13 @@
               <option value="free" {% if not is_pro %}selected{% endif %}>رایگان</option>
               <option value="pro" {% if is_pro %}selected{% endif %}>حرفه‌ای</option>
             </select></label>
-            <label class="field"><span>پایان حرفه‌ای (UTC)</span><input name="ends_at" type="datetime-local" value="{{ ends_input }}"></label>
+            <label class="field"><span>پایان حرفه‌ای (ورودی میلادی، UTC)</span><input name="ends_at" type="datetime-local" value="{{ ends_input }}"></label>
           </div>
           <div class="form-actions admin-actions">
             <button class="btn small" type="submit">{{ icon('check') }}<span>مرور و ثبت پلن</span></button>
           </div>
         </form>
-        <p class="panel-note form-note">برای پلن رایگان، تاریخ پایان نادیده گرفته می‌شود. برای پلن حرفه‌ای، تعیین تاریخ پایان الزامی است؛ تاریخ پایان جدید برای اشتراک فعال نمی‌تواند زودتر از پایان فعلی باشد و زمان‌ها به وقت UTC هستند.</p>
+        <p class="panel-note form-note">برای پلن رایگان، تاریخ پایان نادیده گرفته می‌شود. برای پلن حرفه‌ای، تعیین تاریخ پایان الزامی است؛ تاریخ پایان جدید برای اشتراک فعال نمی‌تواند زودتر از پایان فعلی باشد. تاریخ‌های نمایش‌داده‌شده به تقویم جلالی و وقت تهران هستند و ورودی دستی تاریخ پایان به‌صورت میلادی ISO و وقت UTC پذیرفته می‌شود.</p>
 
         <div class="subscription-extend-box">
           <h3>{{ icon('refresh') }} تمدید سریع حرفه‌ای</h3>
@@ -122,10 +122,10 @@
           {% for r in requests %}
           <li class="admin-list-item">
             <div class="admin-list-main">
-              <b><a class="table-link" href="/admin/subscriptions/requests/{{ r.id }}">درخواست #{{ r.id }} · {{ subscription_request_kind_labels.get(r.kind, r.kind) }}</a></b>
+              <b><a class="table-link" href="/admin/subscriptions/requests/{{ r.id }}">درخواست #{{ r.id|fa_digits }} · {{ subscription_request_kind_labels.get(r.kind, r.kind) }}</a></b>
               <small>
-                ثبت: <bdi dir="ltr">{{ r.created_at.strftime('%Y-%m-%d %H:%M') if r.created_at else '—' }}</bdi>
-                {% if r.reviewed_at %} · بررسی: <bdi dir="ltr">{{ r.reviewed_at.strftime('%Y-%m-%d %H:%M') }}</bdi>{% endif %}
+                ثبت: <bdi>{{ r.created_at|jalali_datetime if r.created_at else '—' }}</bdi>
+                {% if r.reviewed_at %} · بررسی: <bdi>{{ r.reviewed_at|jalali_datetime }}</bdi>{% endif %}
               </small>
             </div>
             <span class="badge {{ subscription_request_status_classes.get(r.status, 'badge-hidden') }}">{{ subscription_request_status_labels.get(r.status, r.status) }}</span>
@@ -173,7 +173,7 @@
           <div><dt>شناسه اینستاگرام</dt><dd dir="ltr">{{ store.owner.instagram_handle or '—' }}</dd></div>
           <div><dt>ایمیل</dt><dd dir="ltr">{{ store.owner.email or '—' }}</dd></div>
           <div><dt>وضعیت حساب</dt><dd><span class="badge {{ 'badge-active' if owner_active else 'badge-disabled' }}">{{ 'فعال' if owner_active else 'غیرفعال' }}</span></dd></div>
-          <div><dt>آخرین ورود</dt><dd dir="ltr">{{ store.owner.last_login_at.strftime('%Y-%m-%d %H:%M') if store.owner.last_login_at else '—' }}</dd></div>
+          <div><dt>آخرین ورود</dt><dd>{{ store.owner.last_login_at|jalali_datetime if store.owner.last_login_at else '—' }}</dd></div>
         </dl>
         <div class="admin-panel-foot">
           <a class="link-arrow" href="/admin/users?q={{ (store.owner.instagram_handle or store.owner.email or '')|urlencode }}"><span>مدیریت حساب کاربر</span>{{ icon('arrow-left') }}</a>
@@ -191,8 +191,8 @@
           {% for sub in subscriptions %}
           <li class="admin-list-item">
             <div class="admin-list-main">
-              <b>{{ 'حرفه‌ای' if sub.plan == 'pro' else 'رایگان' }} <span class="muted">#{{ sub.id }}</span></b>
-              <small>شروع: <bdi dir="ltr">{{ sub.starts_at.strftime('%Y-%m-%d') if sub.starts_at else '—' }}</bdi>{% if sub.ends_at %} · پایان: <bdi dir="ltr">{{ sub.ends_at.strftime('%Y-%m-%d') }}</bdi>{% endif %}</small>
+              <b>{{ 'حرفه‌ای' if sub.plan == 'pro' else 'رایگان' }} <span class="muted">#{{ sub.id|fa_digits }}</span></b>
+              <small>شروع: <bdi>{{ sub.starts_at|jalali_date if sub.starts_at else '—' }}</bdi>{% if sub.ends_at %} · پایان: <bdi>{{ sub.ends_at|jalali_date }}</bdi>{% endif %}</small>
             </div>
             <span class="badge {{ 'badge-active' if sub.status == 'active' else 'badge-hidden' }}">{{ {'active': 'فعال', 'expired': 'منقضی', 'cancelled': 'لغوشده'}.get(sub.status, sub.status) }}</span>
           </li>
@@ -213,7 +213,7 @@
           <li class="admin-list-item">
             <div class="admin-list-main">
               <b>{{ action_labels.get(item.log.action, item.log.action) }}</b>
-              <small>{{ item.actor.full_name if item.actor else 'سیستم' }}{% if item.log.created_at %} · <bdi dir="ltr">{{ item.log.created_at.strftime('%Y-%m-%d %H:%M') }}</bdi>{% endif %}</small>
+              <small>{{ item.actor.full_name if item.actor else 'سیستم' }}{% if item.log.created_at %} · <bdi>{{ item.log.created_at|jalali_datetime }}</bdi>{% endif %}</small>
             </div>
           </li>
           {% endfor %}
@@ -228,7 +228,7 @@
   <section class="admin-panel admin-products-panel">
     <div class="admin-panel-head">
       <h2>{{ icon('package') }} محصولات فروشگاه</h2>
-      <span class="eyebrow">{{ active_products }} فعال از {{ products|length }}</span>
+      <span class="eyebrow">{{ active_products|fa_number }} فعال از {{ products|length|fa_number }}</span>
     </div>
     {% if products %}
     <div class="admin-table-wrap">
@@ -253,7 +253,7 @@
               </div>
             </td>
             <td>{{ p.category.name_fa if p.category else '—' }}</td>
-            <td><bdi dir="ltr">{{ '{:,}'.format(p.price_toman) }}</bdi> تومان</td>
+            <td><bdi>{{ p.price_toman|toman }}</bdi></td>
             <td>{{ 'موجود' if p.is_available else 'ناموجود' }}</td>
             <td>
               <div class="badge-row">
@@ -261,7 +261,7 @@
                 {% if not p.is_active %}<span class="badge badge-hidden">حذف‌شده</span>{% endif %}
               </div>
             </td>
-            <td><bdi dir="ltr">{{ p.created_at.strftime('%Y-%m-%d') if p.created_at else '—' }}</bdi></td>
+            <td><bdi>{{ p.created_at|jalali_date if p.created_at else '—' }}</bdi></td>
           </tr>
           {% endfor %}
         </tbody>

@@ -20,7 +20,7 @@
     </div>
     {% endif %}
     <b class="pc-title">{{ p.title }}</b>
-    <div class="pc-price"><strong>{{ '{:,}'.format(p.price_toman) }} تومان</strong></div>
+    <div class="pc-price"><strong>{{ p.price_toman|toman }}</strong></div>
   </div>
 </a>
 {%- endmacro %}

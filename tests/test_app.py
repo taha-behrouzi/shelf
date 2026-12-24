@@ -3,7 +3,7 @@ import os
 import re
 import subprocess
 import sys
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, time, timedelta, timezone
 from pathlib import Path
 
 from PIL import Image
@@ -16,6 +16,11 @@ import pytest
 
 from app.config import settings
 from app.db import SessionLocal
+from app.localization import (
+    format_jalali_date, format_jalali_datetime, format_jalali_time, format_number,
+    format_toman, gregorian_to_jalali, jalali_to_gregorian, normalize_digits,
+    parse_localized_int, persian_digits,
+)
 from app.main import MAX_REQUEST_BYTES, MEDIA, active_subscription, canonical_origin, client_ip
 from app.models import (
     AuditLog, AuthSession, Category, Inquiry, Product, ProductImage, RateLimitBucket,
@@ -1268,13 +1273,16 @@ def test_seller_publishing_private_preview_and_media_access(client):
         assert store.is_published is False
         assert store.onboarding_completed_at is None
 
-    settings = client.get("/seller/store/settings")
-    assert settings.status_code == 200 and "تکمیل راه‌اندازی" in settings.text
-    token = csrf_from(settings.text)
+    settings = client.get("/seller/store/settings", follow_redirects=False)
+    assert settings.status_code == 303 and settings.headers["location"] == "/seller/onboarding"
+    onboarding_page = client.get("/seller/onboarding")
+    assert onboarding_page.status_code == 200 and "راه‌اندازی فروشگاه" in onboarding_page.text
+    token = csrf_from(onboarding_page.text)
     r = client.post(
         "/seller/store/publish", data={"action": "publish", "csrf": token}, headers=headers(),
+        follow_redirects=False,
     )
-    assert r.status_code == 200 and "مرحله راه‌اندازی" in r.text
+    assert r.status_code == 303 and r.headers["location"] == "/seller/onboarding"
     with SessionLocal() as db:
         store = db.get(Store, store_id)
         assert store is not None and store.is_published is False
@@ -1784,7 +1792,8 @@ def test_product_editing_fields_sku_images_and_tenant_isolation(client):
 
     public_product = client.get(f"/edit-store/p/{product_id}")
     assert public_product.status_code == 200
-    assert "Updated Title" in public_product.text and "250,000" in public_product.text
+    assert "Updated Title" in public_product.text and "۲۵۰٬۰۰۰ تومان" in public_product.text
+    assert "250,000" not in public_product.text
     assert "ناموجود" in public_product.text and "Original desc" not in public_product.text
     assert "Updated Title" in client.get(f"/catalog?category={second_cat_slug}").text
     assert "Updated Title" not in client.get(f"/catalog?category={first_cat_slug}").text
@@ -2155,7 +2164,7 @@ def test_product_lifecycle_draft_publish_unpublish_archive_restore_visibility_an
     assert "هنوز محصولی در آرشیو نیست." in archived_list.text
     dashboard = client.get("/seller/dashboard")
     assert dashboard.status_code == 200
-    assert '1 <span class="stat-divider">/</span> ۱۰' in dashboard.text
+    assert '۱ <span class="stat-divider">/</span> ۱۰' in dashboard.text
     edit_page = client.get(f"/seller/products/{product_id}/edit")
     assert edit_page.status_code == 200
     assert "وضعیت: پیش‌نویس" in edit_page.text
@@ -2316,7 +2325,7 @@ def test_product_lifecycle_draft_publish_unpublish_archive_restore_visibility_an
     assert f"/seller/products/{product_id}/restore" in archived_list.text
     archived_dashboard = client.get("/seller/dashboard")
     assert archived_dashboard.status_code == 200
-    assert '0 <span class="stat-divider">/</span> ۱۰' in archived_dashboard.text
+    assert '۰ <span class="stat-divider">/</span> ۱۰' in archived_dashboard.text
     assert "Lifecycle Product" not in client.get("/seller/store/preview").text
     assert client.get(f"/seller/store/preview/p/{product_id}").status_code == 404
     assert client.get(f"/seller/products/{product_id}/edit").status_code == 404
@@ -2429,12 +2438,12 @@ def test_product_lifecycle_draft_publish_unpublish_archive_restore_visibility_an
     try:
         detail = admin.get(f"/admin/stores/{store_id}")
         assert detail.status_code == 200
-        assert "10 فعال از 11" in detail.text
+        assert "۱۰ فعال از ۱۱" in detail.text
         assert "آرشیوشده" in detail.text
         overview = admin.get("/admin")
         assert overview.status_code == 200
         assert re.search(
-            r'محصولات فعال</span>\s*<b class="kpi-value">10</b>', overview.text
+            r'محصولات فعال</span>\s*<b class="kpi-value">۱۰</b>', overview.text
         )
     finally:
         admin.__exit__(None, None, None)
@@ -2514,7 +2523,7 @@ def test_seller_subscription_requests_admin_approval_renewal_rejection_and_notes
     page = client.get("/seller/subscription")
     assert page.status_code == 200
     for text in (
-        "اشتراک فروشگاه", "پلن رایگان", '0 <span class="stat-divider">/</span> ۱۰',
+        "اشتراک فروشگاه", "پلن رایگان", '۰ <span class="stat-divider">/</span> ۱۰',
         "درخواست ارتقا به حرفه‌ای", "هنوز درخواست اشتراکی ثبت نکرده‌اید.",
     ):
         assert text in page.text, text
@@ -2613,18 +2622,20 @@ def test_seller_subscription_requests_admin_approval_renewal_rejection_and_notes
             assert text in overview.text
         listing = admin.get("/admin/subscriptions")
         assert listing.status_code == 200
+        req1_fa, req2_fa = persian_digits(req1_id), persian_digits(req2_id)
         for text in (
             "اشتراک‌ها", "Sub Store One", "Sub Store Two", "sub-store-one",
-            "subseller1", "subseller2", f"#{req1_id}", f"#{req2_id}", "در انتظار بررسی",
+            "subseller1", "subseller2", f"#{req1_fa}", f"#{req2_fa}", "در انتظار بررسی",
         ):
             assert text in listing.text, text
+        assert f"#{req1_id}" not in listing.text and f"#{req2_id}" not in listing.text
         filtered = admin.get("/admin/subscriptions?status=pending&kind=upgrade&q=sub-store-one")
         assert filtered.status_code == 200
-        assert f"#{req1_id}" in filtered.text and "Sub Store One" in filtered.text
+        assert f"#{req1_fa}" in filtered.text and "Sub Store One" in filtered.text
         assert "Sub Store Two" not in filtered.text
         empty = admin.get("/admin/subscriptions?status=approved&kind=renewal")
         assert empty.status_code == 200
-        assert f"#{req1_id}" not in empty.text and f"#{req2_id}" not in empty.text
+        assert f"#{req1_fa}" not in empty.text and f"#{req2_fa}" not in empty.text
         assert "درخواست اشتراکی با این فیلترها پیدا نشد." in empty.text
 
         detail = admin.get(f"/admin/subscriptions/requests/{req1_id}")
@@ -2646,7 +2657,7 @@ def test_seller_subscription_requests_admin_approval_renewal_rejection_and_notes
         )
         assert confirm_approve.status_code == 200
         for text in (
-            "تأیید و فعال‌سازی درخواست اشتراک", "30 روز",
+            "تأیید و فعال‌سازی درخواست اشتراک", "۳۰ روز",
             "یادداشت محرمانه تأیید",
             f'action="/admin/subscriptions/requests/{req1_id}/approve"',
             'name="duration_days" value="30"',
@@ -2932,7 +2943,7 @@ def test_subscription_cancel_expired_pro_fallback_quota_and_rate_limits(client):
 
     page = client.get("/seller/subscription")
     assert page.status_code == 200
-    assert '10 <span class="stat-divider">/</span> ۱۰' in page.text
+    assert '۱۰ <span class="stat-divider">/</span> ۱۰' in page.text
     assert "سقف پلن رایگان ۱۰ محصول فعال است" in page.text
     assert "اشتراک حرفه‌ای منقضی شده است" not in page.text
     token = csrf_from(page.text)
@@ -3027,7 +3038,7 @@ def test_subscription_cancel_expired_pro_fallback_quota_and_rate_limits(client):
         pro_page = client.get("/seller/subscription")
         assert pro_page.status_code == 200
         assert "روز باقی‌مانده" in pro_page.text
-        assert '10 <span class="stat-divider">/</span> نامحدود' in pro_page.text
+        assert '۱۰ <span class="stat-divider">/</span> نامحدود' in pro_page.text
         pro_token = csrf_from(pro_page.text)
         r = create_product(client, title="Pro Product", sku="PRO-1", status="draft")
         assert r.status_code == 303 and r.headers["location"] == "/seller/products?ok=product_draft"
@@ -3059,7 +3070,7 @@ def test_subscription_cancel_expired_pro_fallback_quota_and_rate_limits(client):
             "پلن رایگان", "منقضی", "درخواست تمدید حرفه‌ای",
         ):
             assert text in expired_page.text, text
-        assert '12 <span class="stat-divider">/</span> ۱۰' in expired_page.text
+        assert '۱۲ <span class="stat-divider">/</span> ۱۰' in expired_page.text
         with SessionLocal() as db:
             expired_pro = db.get(Subscription, pro_id)
             assert expired_pro is not None and expired_pro.status == "expired"
@@ -3231,7 +3242,7 @@ def test_admin_manual_plan_confirmation_extension_limits_and_role_boundaries(cli
         )
         assert confirm.status_code == 200
         for text in (
-            "تأیید تغییر پلن فروشگاه", "60 روز",
+            "تأیید تغییر پلن فروشگاه", "۶۰ روز",
             "شروع دوره جدید از زمان فعال‌سازی",
             'name="duration_days" value="60"',
             f'action="/admin/stores/{store_id}/plan"',
@@ -3429,5 +3440,648 @@ def test_admin_manual_plan_confirmation_extension_limits_and_role_boundaries(cli
                 AuditLog.action == "subscription.changed", AuditLog.entity_id == str(store_id),
                 AuditLog.actor_user_id == admin_id,
             )) or 0) >= 4
+    finally:
+        admin.__exit__(None, None, None)
+
+
+def test_localization_jalali_digits_tehran_and_parsing():
+    assert gregorian_to_jalali(2024, 3, 19) == (1402, 12, 29)
+    assert gregorian_to_jalali(2024, 3, 20) == (1403, 1, 1)
+    assert gregorian_to_jalali(2025, 3, 20) == (1403, 12, 30)
+    assert gregorian_to_jalali(2025, 3, 21) == (1404, 1, 1)
+    assert gregorian_to_jalali(2026, 3, 20) == (1404, 12, 29)
+    assert gregorian_to_jalali(2026, 3, 21) == (1405, 1, 1)
+    assert jalali_to_gregorian(1403, 12, 30) == (2025, 3, 20)
+    assert jalali_to_gregorian(1404, 12, 29) == (2026, 3, 20)
+    assert jalali_to_gregorian(1405, 1, 1) == (2026, 3, 21)
+
+    day = date(1970, 1, 1)
+    last = date(2050, 12, 31)
+    while day <= last:
+        jalali = gregorian_to_jalali(day.year, day.month, day.day)
+        assert jalali_to_gregorian(*jalali) == (day.year, day.month, day.day)
+        day += timedelta(days=1)
+
+    assert format_jalali_date(date(2026, 12, 24)) == "۳ دی ۱۴۰۵"
+    assert format_jalali_date(datetime(2026, 12, 24)) == "۳ دی ۱۴۰۵"
+    assert format_jalali_date(datetime(2026, 12, 24, 20, 30, tzinfo=timezone.utc)) == "۴ دی ۱۴۰۵"
+    assert format_jalali_datetime(datetime(2026, 12, 24, 20, 0, tzinfo=timezone.utc)) == "۳ دی ۱۴۰۵، ۲۳:۳۰"
+    assert format_jalali_datetime(datetime(2026, 12, 24, 20, 30, tzinfo=timezone.utc)) == "۴ دی ۱۴۰۵، ۰۰:۰۰"
+    assert format_jalali_datetime(datetime(2026, 12, 24, 20, 30)) == "۴ دی ۱۴۰۵، ۰۰:۰۰"
+    assert format_jalali_datetime(
+        datetime(2026, 12, 25, 0, 0, tzinfo=timezone(timedelta(hours=3, minutes=30)))
+    ) == "۴ دی ۱۴۰۵، ۰۰:۰۰"
+    assert format_jalali_datetime(
+        datetime(2026, 12, 24, 20, 30, 5, tzinfo=timezone.utc), seconds=True
+    ) == "۴ دی ۱۴۰۵، ۰۰:۰۰:۰۵"
+    assert format_jalali_time(time(9, 5)) == "۰۹:۰۵"
+    assert format_jalali_date(None) == "—"
+    assert format_jalali_date("2026-12-24") == "—"
+    assert format_jalali_date(datetime(500, 1, 1)) == "—"
+    assert format_jalali_date(datetime(3800, 1, 1)) == "—"
+    assert format_jalali_datetime(None) == "—"
+    assert format_jalali_datetime("bad") == "—"
+    assert format_jalali_time(None) == "—"
+
+    assert format_number(None) == "—"
+    assert format_number(0) == "۰"
+    assert format_number(1234567) == "۱٬۲۳۴٬۵۶۷"
+    assert format_number(1234, separator=False) == "۱۲۳۴"
+    assert format_number("1234") == "۱٬۲۳۴"
+    assert format_toman(None) == "—"
+    assert format_toman(250000) == "۲۵۰٬۰۰۰ تومان"
+    assert format_toman(10**15) == "۱٬۰۰۰٬۰۰۰٬۰۰۰٬۰۰۰٬۰۰۰ تومان"
+
+    assert normalize_digits("۱۲۳٬۴۵۶ ١٢٣ 45") == "123٬456 123 45"
+    assert normalize_digits(None) == ""
+    assert persian_digits("Shelf 2026, #12") == "Shelf ۲۰۲۶, #۱۲"
+    assert persian_digits(None) == ""
+
+    assert parse_localized_int("۱۲۳") == 123
+    assert parse_localized_int("١٢٣") == 123
+    assert parse_localized_int("۱۲٬۳۴۵") == 12345
+    assert parse_localized_int("12,345") == 12345
+    assert parse_localized_int(" ۴۵ ") == 45
+    assert parse_localized_int("۰") == 0
+    assert parse_localized_int(123) == 123
+    for bad in ("", "  ", "abc", "-۱", "+1", "1.5", "۱۲abc", "１２３", "9" * 65, None):
+        with pytest.raises(ValueError):
+            parse_localized_int(bad)
+    with pytest.raises(ValueError):
+        parse_localized_int("۱۲۳", max_digits=2)
+
+
+def test_onboarding_guard_covers_all_seller_routes_and_blocks_mutations(client):
+    assert signup(client, handle="guardseller", store="Guard Store").status_code == 303
+    cat = category_id()
+    now = datetime.now(timezone.utc)
+    with SessionLocal() as db:
+        user = db.scalar(select(User).where(User.instagram_handle == "guardseller"))
+        store = db.scalar(select(Store).where(Store.owner_user_id == user.id))
+        assert user is not None and store is not None and store.slug == "guard-store"
+        assert store.onboarding_completed_at is None
+        user_id, store_id = user.id, store.id
+        product = Product(
+            store_id=store_id, category_id=cat, title="Guard Product", description="Guard desc",
+            price_toman=77777, sku="GUARD-1", status="draft", is_available=True,
+        )
+        db.add(product)
+        db.flush()
+        image = ProductImage(product_id=product.id, storage_key="guard-preview.webp", size_bytes=10, sort_order=0)
+        db.add(image)
+        sub_request = SubscriptionRequest(
+            store_id=store_id, plan="pro", kind="upgrade", status="pending", created_at=now,
+        )
+        db.add(sub_request)
+        inquiry = Inquiry(
+            store_id=store_id, product_id=product.id, product_title_snapshot=product.title,
+            product_price_snapshot_toman=product.price_toman, customer_name="Guard Customer",
+            customer_phone="09120000000", message="Guard inquiry", status="new",
+        )
+        db.add(inquiry)
+        db.commit()
+        product_id, image_id = product.id, image.id
+        req_id, inquiry_id = sub_request.id, inquiry.id
+        store_snapshot = (
+            store.name, store.slug, store.description, store.primary_category_id,
+            store.is_published, store.is_public, store.onboarding_completed_at, store.contact_phone,
+        )
+        user_snapshot = (user.full_name, user.instagram_handle, user.email, user.password_hash)
+
+    get_paths = [
+        "/seller/dashboard", "/seller/subscription", "/seller/store/settings",
+        "/seller/store/preview", f"/seller/store/preview/p/{product_id}", "/seller/account",
+        "/seller/products", "/seller/products/new", f"/seller/products/{product_id}/edit",
+        "/seller/inquiries",
+    ]
+    for path in get_paths:
+        r = client.get(path, follow_redirects=False)
+        assert r.status_code == 303 and r.headers["location"] == "/seller/onboarding", path
+    onboarding_page = client.get("/seller/onboarding")
+    assert onboarding_page.status_code == 200
+    assert "راه‌اندازی فروشگاه" in onboarding_page.text
+    assert "تکمیل راه‌اندازی" not in onboarding_page.text
+    token = csrf_from(onboarding_page.text)
+
+    with client.__class__(client.app, base_url=ORIGIN) as guest:
+        for path in ("/seller/dashboard", "/seller/products", "/seller/onboarding"):
+            r = guest.get(path, follow_redirects=False)
+            assert r.status_code == 303 and r.headers["location"] == "/login", path
+
+    make_admin("guardadmin@example.com")
+    admin = login_as(client.app, "guardadmin@example.com", "AdminPassword123!")
+    try:
+        for path in get_paths + ["/seller/onboarding"]:
+            assert admin.get(path, follow_redirects=False).status_code == 404, path
+        admin_token = csrf_from(admin.get("/admin/account").text)
+        assert admin.post(
+            "/seller/onboarding",
+            data={
+                "name": "Admin Store", "description": "", "slug": "admin-store",
+                "category_id": str(cat), "csrf": admin_token,
+            },
+            headers=headers(), follow_redirects=False,
+        ).status_code == 404
+        assert admin.post(
+            "/seller/subscription/request", data={"csrf": admin_token},
+            headers=headers(), follow_redirects=False,
+        ).status_code == 404
+    finally:
+        admin.__exit__(None, None, None)
+
+    with SessionLocal() as db:
+        db.add(User(
+            full_name="No Store Seller", email="nostore@example.com",
+            instagram_handle="nostoreseller", password_hash=hash_password("Password123!"),
+            role="seller", is_active=True,
+        ))
+        db.commit()
+    no_store = login_as(client.app, "nostoreseller", "Password123!")
+    try:
+        assert no_store.get("/seller/dashboard", follow_redirects=False).status_code == 404
+        assert no_store.get("/seller/products", follow_redirects=False).status_code == 404
+        assert no_store.get("/seller/onboarding", follow_redirects=False).status_code == 404
+    finally:
+        no_store.__exit__(None, None, None)
+
+    media_before = set(Path(MEDIA).glob("*"))
+    post_cases = [
+        ("/seller/subscription/request", {"data": {"csrf": token}}),
+        (f"/seller/subscription/requests/{req_id}/cancel", {"data": {"csrf": token}}),
+        ("/seller/store/media", {"data": {"csrf": token}}),
+        ("/seller/store/settings", {"data": {
+            "name": "Hacked Store", "description": "hacked", "category_id": str(cat), "csrf": token,
+        }}),
+        ("/seller/store/contact", {"data": {
+            "phone": "۰۹۱۲۱۱۱۱۱۱۱", "email": "hacked@example.com", "instagram": "hacked",
+            "telegram": "hacked", "website": "https://evil.example", "csrf": token,
+        }}),
+        ("/seller/store/publish", {"data": {"action": "publish", "csrf": token}}),
+        ("/seller/account/profile", {"data": {
+            "full_name": "Hacked Name", "instagram_handle": "hackedhandle",
+            "email": "hacked@example.com", "csrf": token,
+        }}),
+        ("/seller/account/password", {"data": {
+            "current_password": "Password123!", "new_password": "NewPassword123!",
+            "confirm_password": "NewPassword123!", "csrf": token,
+        }}),
+        ("/seller/products/new", {
+            "data": {
+                "title": "Hacked Product", "description": "hacked", "price_toman": "۱۲۳",
+                "category_id": str(cat), "sku": "HACK-1", "is_available": "true",
+                "status": "published", "csrf": token,
+            },
+            "files": [("images", ("hack.png", png_bytes(), "image/png"))],
+        }),
+        (f"/seller/products/{product_id}/edit", {"data": {
+            "title": "Hacked Edit", "description": "hacked", "price_toman": "456",
+            "category_id": str(cat), "sku": "HACK-2", "is_available": "true", "csrf": token,
+        }}),
+        (f"/seller/products/{product_id}/delete", {"data": {"csrf": token}}),
+        (f"/seller/products/{product_id}/publish", {"data": {"csrf": token}}),
+        (f"/seller/products/{product_id}/unpublish", {"data": {"csrf": token}}),
+        (f"/seller/products/{product_id}/archive", {"data": {"csrf": token}}),
+        (f"/seller/products/{product_id}/restore", {"data": {"csrf": token}}),
+        (f"/seller/products/{product_id}/images/{image_id}/replace", {"data": {"csrf": token}}),
+        (f"/seller/products/{product_id}/images/{image_id}/remove", {"data": {"csrf": token}}),
+        (f"/seller/products/{product_id}/images/{image_id}/move", {"data": {
+            "direction": "down", "csrf": token,
+        }}),
+        (f"/seller/inquiries/{inquiry_id}", {"data": {
+            "status": "resolved", "seller_note": "hacked", "csrf": token,
+        }}),
+    ]
+    for path, kwargs in post_cases:
+        r = client.post(path, headers=headers(), follow_redirects=False, **kwargs)
+        assert r.status_code == 303 and r.headers["location"] == "/seller/onboarding", (
+            path, r.status_code, r.text[:200]
+        )
+
+    assert set(Path(MEDIA).glob("*")) == media_before
+    with SessionLocal() as db:
+        store = db.get(Store, store_id)
+        user = db.get(User, user_id)
+        product = db.get(Product, product_id)
+        image = db.get(ProductImage, image_id)
+        sub_request = db.get(SubscriptionRequest, req_id)
+        inquiry = db.get(Inquiry, inquiry_id)
+        assert store is not None and (
+            store.name, store.slug, store.description, store.primary_category_id,
+            store.is_published, store.is_public, store.onboarding_completed_at, store.contact_phone,
+        ) == store_snapshot
+        assert user is not None and (
+            user.full_name, user.instagram_handle, user.email, user.password_hash
+        ) == user_snapshot
+        assert product is not None and product.title == "Guard Product" and product.price_toman == 77777
+        assert product.status == "draft" and product.is_active is True and product.sku == "GUARD-1"
+        assert image is not None and image.storage_key == "guard-preview.webp" and image.sort_order == 0
+        assert sub_request is not None and sub_request.status == "pending" and sub_request.admin_note is None
+        assert inquiry is not None and inquiry.status == "new" and inquiry.seller_note is None
+        assert db.scalar(select(func.count(Product.id))) == 1
+        assert db.scalar(select(func.count(AuditLog.id))) == 0
+        assert db.scalar(select(func.count(AuthSession.id)).where(
+            AuthSession.user_id == user_id, AuthSession.revoked_at.is_not(None)
+        )) == 0
+
+    assert onboard(client, slug="guard-store", name="Guard Store Onboarded").status_code == 303
+    for path in get_paths:
+        assert client.get(path).status_code == 200, path
+    assert client.get("/seller/store/preview/p/" + str(product_id)).status_code == 200
+    onboarding_done = client.get("/seller/onboarding")
+    assert onboarding_done.status_code == 200
+    r = client.post(
+        "/seller/onboarding",
+        data={
+            "name": "Changed Again", "description": "again", "slug": "changed-again",
+            "category_id": str(cat), "csrf": csrf_from(onboarding_done.text),
+        },
+        headers=headers(), follow_redirects=False,
+    )
+    assert r.status_code == 409
+    with SessionLocal() as db:
+        store = db.get(Store, store_id)
+        assert store is not None and store.name == "Guard Store Onboarded"
+        assert store.slug == "guard-store" and store.onboarding_completed_at is not None
+        assert db.get(Product, product_id).title == "Guard Product"
+
+
+def test_localized_price_contact_inquiry_and_catalog_flows(client):
+    assert signup(client, handle="localizedseller", store="Localized Store").status_code == 303
+    assert onboard(client, slug="localized-store", name="Localized Store").status_code == 303
+    cat = category_id()
+
+    settings_page = client.get("/seller/store/settings")
+    token = csrf_from(settings_page.text)
+    r = client.post(
+        "/seller/store/contact",
+        data={
+            "phone": "۰۹۱۲ ۳۴۵ ۶۷۸۹", "email": "local@example.com",
+            "instagram": "@Local_Shop", "telegram": "@local_shop",
+            "website": "example.com", "csrf": token,
+        },
+        headers=headers(), follow_redirects=False,
+    )
+    assert r.status_code == 303 and r.headers["location"] == "/seller/store/settings?ok=contact"
+    with SessionLocal() as db:
+        store = db.scalar(select(Store).where(Store.slug == "localized-store"))
+        assert store is not None
+        store_id = store.id
+        assert store.contact_phone == "0912 345 6789"
+        assert store.contact_email == "local@example.com"
+        assert store.contact_instagram == "local_shop"
+        assert store.contact_telegram == "local_shop"
+        assert store.contact_website == "https://example.com"
+    settings_after = client.get("/seller/store/settings").text
+    assert 'value="0912 345 6789"' in settings_after
+    assert "۰۹۱۲ ۳۴۵ ۶۷۸۹" not in settings_after
+
+    product_page = client.get("/seller/products/new")
+    product_token = csrf_from(product_page.text)
+    r = client.post(
+        "/seller/products/new",
+        data={
+            "title": "Localized Price Product", "description": "Localized desc",
+            "price_toman": "۱۲۵٬۰۰۰", "category_id": str(cat), "sku": "LOC-1",
+            "is_available": "true", "status": "published", "csrf": product_token,
+        },
+        files=[
+            ("images", ("one.png", png_bytes(), "image/png")),
+            ("images", ("two.png", png_bytes((80, 80)), "image/png")),
+        ],
+        headers=headers(), follow_redirects=False,
+    )
+    assert r.status_code == 303 and r.headers["location"] == "/seller/products"
+    with SessionLocal() as db:
+        product = db.scalar(select(Product).where(Product.title == "Localized Price Product"))
+        assert product is not None and product.price_toman == 125000
+        product_id = product.id
+        assert len(product.images) == 2
+    products_html = client.get("/seller/products").text
+    assert "۱۲۵٬۰۰۰ تومان" in products_html
+    assert "125,000" not in products_html
+    edit_page = client.get(f"/seller/products/{product_id}/edit")
+    assert edit_page.status_code == 200
+    assert 'name="price_toman" type="number" min="1" required value="125000"' in edit_page.text
+    edit_token = csrf_from(edit_page.text)
+    public_product = client.get(f"/localized-store/p/{product_id}")
+    assert public_product.status_code == 200
+    assert "۱۲۵٬۰۰۰ تومان" in public_product.text
+    assert "125,000" not in public_product.text
+    assert 'alt="Localized Price Product - تصویر ۲"' in public_product.text
+
+    r = client.post(
+        f"/seller/products/{product_id}/edit",
+        data={
+            "title": "Localized Price Product", "description": "Updated desc",
+            "price_toman": "٩٨٬٧٦٥", "category_id": str(cat), "sku": "LOC-1",
+            "is_available": "true", "csrf": edit_token,
+        },
+        headers=headers(), follow_redirects=False,
+    )
+    assert r.status_code == 303 and r.headers["location"] == "/seller/products?ok=product_updated"
+    with SessionLocal() as db:
+        product = db.get(Product, product_id)
+        assert product is not None and product.price_toman == 98765 and product.description == "Updated desc"
+        assert len(product.images) == 2
+
+    r = client.post(
+        "/seller/products/new",
+        data={
+            "title": "Invalid Localized Price", "description": "x", "price_toman": "۱۲abc",
+            "category_id": str(cat), "sku": "BAD-1", "is_available": "true",
+            "status": "published", "csrf": product_token,
+        },
+        files=[("images", ("bad.png", png_bytes(), "image/png"))],
+        headers=headers(), follow_redirects=False,
+    )
+    assert r.status_code == 200
+    assert "اطلاعات محصول یا تعداد تصاویر معتبر نیست." in r.text
+    r = client.post(
+        f"/seller/products/{product_id}/edit",
+        data={
+            "title": "Localized Price Product", "description": "bad edit",
+            "price_toman": "۰", "category_id": str(cat), "sku": "LOC-1",
+            "is_available": "true", "csrf": edit_token,
+        },
+        headers=headers(), follow_redirects=False,
+    )
+    assert r.status_code == 200
+    assert "اطلاعات محصول یا تعداد تصاویر معتبر نیست." in r.text
+    r = client.post(
+        f"/seller/products/{product_id}/edit",
+        data={
+            "title": "Localized Price Product", "description": "bad edit",
+            "price_toman": "9" * 70, "category_id": str(cat), "sku": "LOC-1",
+            "is_available": "true", "csrf": edit_token,
+        },
+        headers=headers(), follow_redirects=False,
+    )
+    assert r.status_code == 200
+    assert "اطلاعات محصول یا تعداد تصاویر معتبر نیست." in r.text
+    with SessionLocal() as db:
+        product = db.get(Product, product_id)
+        assert product is not None and product.price_toman == 98765 and product.description == "Updated desc"
+        assert db.scalar(select(func.count(Product.id))) == 1
+
+    r = client.post(
+        "/seller/products/new",
+        data={
+            "title": "Mid Price Product", "description": "Mid desc", "price_toman": "۲۰۰٬۰۰۰",
+            "category_id": str(cat), "sku": "LOC-2", "is_available": "true",
+            "status": "published", "csrf": product_token,
+        },
+        files=[("images", ("mid.png", png_bytes((90, 90)), "image/png"))],
+        headers=headers(), follow_redirects=False,
+    )
+    assert r.status_code == 303
+    with SessionLocal() as db:
+        mid = db.scalar(select(Product).where(Product.title == "Mid Price Product"))
+        assert mid is not None and mid.price_toman == 200000
+
+    filtered = client.get("/catalog?min_price=۱۰۰٬۰۰۰&max_price=٢٠٠٬٠٠٠")
+    assert filtered.status_code == 200
+    assert "Mid Price Product" in filtered.text
+    assert "Localized Price Product" not in filtered.text
+    assert "۱ محصول" in filtered.text
+    assert "۲۰۰٬۰۰۰ تومان" in filtered.text
+    assert 'name="min_price" type="number" min="0" value="100000"' in filtered.text
+    assert 'name="max_price" type="number" min="0" value="200000"' in filtered.text
+    for bad_query in ("min_price=۱۲abc", "max_price=-۵"):
+        bad = client.get("/catalog?" + bad_query)
+        assert bad.status_code == 422, bad_query
+        assert "درخواست نامعتبر است." in bad.text
+
+    store_public = client.get("/localized-store")
+    assert store_public.status_code == 200
+    assert "0912 345 6789" in store_public.text
+    assert 'href="tel:09123456789"' in store_public.text
+    assert "۰۹۱۲ ۳۴۵ ۶۷۸۹" not in store_public.text
+
+    with client.__class__(client.app, base_url=ORIGIN) as guest:
+        inquiry_page = guest.get(f"/localized-store/p/{product_id}")
+        assert inquiry_page.status_code == 200
+        assert "۹۸٬۷۶۵ تومان" in inquiry_page.text
+        anon_token = csrf_from(inquiry_page.text)
+        r = guest.post(
+            f"/localized-store/p/{product_id}/inquire",
+            data={
+                "name": "Localized Customer", "instagram": "@customer",
+                "phone": "۰۹۱۲ ۷۶۵ ۴۳۲۱", "email": "customer@example.com",
+                "message": "سلام، برای این محصول سؤال دارم.", "website": "", "csrf": anon_token,
+            },
+            headers=headers(), follow_redirects=False,
+        )
+        assert r.status_code == 303 and r.headers["location"] == f"/localized-store/p/{product_id}?sent=1"
+    with SessionLocal() as db:
+        inquiry = db.scalar(select(Inquiry).where(Inquiry.store_id == store_id))
+        assert inquiry is not None and inquiry.customer_phone == "0912 765 4321"
+        assert inquiry.product_price_snapshot_toman == 98765
+        inquiry_created = inquiry.created_at
+    inquiries_page = client.get("/seller/inquiries")
+    assert inquiries_page.status_code == 200
+    assert "Localized Price Product" in inquiries_page.text
+    assert "0912 765 4321" in inquiries_page.text
+    assert "۰۹۱۲ ۷۶۵ ۴۳۲۱" not in inquiries_page.text
+    assert format_jalali_datetime(inquiry_created) in inquiries_page.text
+
+    home = client.get("/")
+    assert "۳۸۰٬۰۰۰ تومان" in home.text and "۵۲۰٬۰۰۰ تومان" in home.text
+    privacy = client.get("/privacy")
+    assert "۰۱" in privacy.text and "۰۵" in privacy.text
+    assert "EST. 2026" in client.get("/login").text
+
+    for path in (
+        "/", "/catalog", "/localized-store", f"/localized-store/p/{product_id}",
+        "/seller/dashboard", "/seller/products", f"/seller/products/{product_id}/edit",
+        "/seller/inquiries", "/seller/subscription",
+    ):
+        response = client.get(path)
+        assert response.status_code == 200, path
+        assert '<html lang="fa" dir="rtl">' in response.text, path
+        csp = response.headers["content-security-policy"]
+        assert "default-src 'self'" in csp and "script-src 'self'" in csp and "object-src 'none'" in csp
+        assert "<script" not in response.text.lower(), path
+
+
+def test_localized_subscription_duration_admin_manual_date_and_audit_display(client):
+    assert signup(client, handle="locsubseller", store="Localized Sub Store").status_code == 303
+    assert onboard(client, slug="locsub-store", name="Localized Sub Store").status_code == 303
+    with SessionLocal() as db:
+        store = db.scalar(select(Store).where(Store.slug == "locsub-store"))
+        assert store is not None
+        store_id = store.id
+
+    token = csrf_from(client.get("/seller/subscription").text)
+    r = client.post(
+        "/seller/subscription/request", data={"csrf": token},
+        headers=headers(), follow_redirects=False,
+    )
+    assert r.status_code == 303 and r.headers["location"] == "/seller/subscription?ok=subscription_requested"
+    with SessionLocal() as db:
+        sub_req = db.scalar(select(SubscriptionRequest).where(SubscriptionRequest.store_id == store_id))
+        assert sub_req is not None and sub_req.status == "pending"
+        req_id = sub_req.id
+        req_created = sub_req.created_at
+    seller_sub_page = client.get("/seller/subscription")
+    assert seller_sub_page.status_code == 200
+    assert format_jalali_datetime(req_created) in seller_sub_page.text
+    assert req_created.strftime("%Y-%m-%d") not in seller_sub_page.text
+    assert "ارتقا به حرفه‌ای" in seller_sub_page.text
+
+    make_admin("locadmin@example.com")
+    admin = login_as(client.app, "locadmin@example.com", "AdminPassword123!")
+    try:
+        detail = admin.get(f"/admin/subscriptions/requests/{req_id}")
+        assert detail.status_code == 200
+        assert f"#{persian_digits(req_id)}" in detail.text
+        assert format_jalali_datetime(req_created) in detail.text
+        admin_token = csrf_from(detail.text)
+        confirm_url = f"/admin/subscriptions/requests/{req_id}/confirm"
+        approve_url = f"/admin/subscriptions/requests/{req_id}/approve"
+        next_url = f"/admin/subscriptions/requests/{req_id}"
+        for bad_duration in ("۱۲abc", "۰", "۳۶۵۱", "3.5"):
+            bad = admin.post(
+                confirm_url,
+                data={
+                    "decision": "approve", "duration_days": bad_duration,
+                    "admin_note": "", "csrf": admin_token, "next": next_url,
+                },
+                headers=headers(),
+            )
+            assert bad.status_code == 400, bad_duration
+        with SessionLocal() as db:
+            assert db.get(SubscriptionRequest, req_id).status == "pending"
+
+        confirm = admin.post(
+            confirm_url,
+            data={
+                "decision": "approve", "duration_days": "۴۵",
+                "admin_note": "یادداشت محرمانه تأیید", "csrf": admin_token, "next": next_url,
+            },
+            headers=headers(), follow_redirects=False,
+        )
+        assert confirm.status_code == 200
+        assert "۴۵ روز" in confirm.text
+        assert 'name="duration_days" value="45"' in confirm.text
+        assert f'action="{approve_url}"' in confirm.text
+        assert "یادداشت محرمانه تأیید" in confirm.text
+
+        before = datetime.now(timezone.utc)
+        approved = admin.post(
+            approve_url,
+            data={
+                "duration_days": "۴۵", "admin_note": "یادداشت محرمانه تأیید",
+                "csrf": admin_token, "next": next_url,
+            },
+            headers=headers(), follow_redirects=False,
+        )
+        assert approved.status_code == 303
+        assert approved.headers["location"] == f"{next_url}?ok=request_approved"
+        with SessionLocal() as db:
+            sub_req = db.get(SubscriptionRequest, req_id)
+            assert sub_req is not None and sub_req.status == "approved"
+            assert sub_req.admin_note == "یادداشت محرمانه تأیید"
+            pro = db.scalar(select(Subscription).where(
+                Subscription.store_id == store_id, Subscription.status == "active"
+            ))
+            assert pro is not None and pro.plan == "pro" and pro.product_limit is None
+            assert pro.ends_at is not None
+            assert abs((pro.ends_at - (before + timedelta(days=45))).total_seconds()) < 15
+            pro_id, pro_starts, pro_ends = pro.id, pro.starts_at, pro.ends_at
+
+        detail_after = admin.get(f"/admin/subscriptions/requests/{req_id}")
+        assert detail_after.status_code == 200
+        assert format_jalali_datetime(pro_starts) in detail_after.text
+        assert format_jalali_datetime(pro_ends) in detail_after.text
+        assert format_jalali_datetime(sub_req.reviewed_at) in detail_after.text
+        assert pro_starts.strftime("%Y-%m-%d") not in detail_after.text
+        assert pro_ends.strftime("%Y-%m-%d") not in detail_after.text
+
+        store_detail = admin.get(f"/admin/stores/{store_id}")
+        assert store_detail.status_code == 200
+        assert format_jalali_datetime(pro_ends) in store_detail.text
+        assert re.search(
+            r'name="ends_at" type="datetime-local" value="\d{4}-\d{2}-\d{2}T\d{2}:\d{2}"',
+            store_detail.text,
+        )
+        for visible, machine in (("۳۰ روز", "30"), ("۶۰ روز", "60"), ("۳۶۵ روز", "365")):
+            assert visible in store_detail.text
+            assert f'value="{machine}"' in store_detail.text
+        assert "شروع:" in store_detail.text and "پایان:" in store_detail.text
+
+        stores_list = admin.get("/admin/stores?plan=pro")
+        assert stores_list.status_code == 200
+        assert format_jalali_date(pro_ends) in stores_list.text
+        assert "Localized Sub Store" in stores_list.text
+
+        seller_after = client.get("/seller/subscription")
+        assert seller_after.status_code == 200
+        assert format_jalali_date(pro_ends) in seller_after.text
+        assert "روز باقی‌مانده" in seller_after.text
+        assert "۴۵" in seller_after.text
+
+        audit = admin.get("/admin/audit")
+        assert audit.status_code == 200
+        assert "زمان (به وقت تهران)" in audit.text
+        with SessionLocal() as db:
+            approved_log = db.scalar(select(AuditLog).where(
+                AuditLog.action == "subscription.request_approved", AuditLog.entity_id == str(req_id)
+            ))
+            assert approved_log is not None
+            reviewed_at = approved_log.created_at
+        assert format_jalali_datetime(reviewed_at, seconds=True) in audit.text
+        assert reviewed_at.strftime("%Y-%m-%d %H:%M:%S") not in audit.text
+
+        target = (datetime.now(timezone.utc) + timedelta(days=120)).replace(second=0, microsecond=0)
+        target_raw = target.strftime("%Y-%m-%dT%H:%M")
+        localized_target = persian_digits(target_raw)
+        plan_confirm_url = f"/admin/stores/{store_id}/plan/confirm"
+        plan_url = f"/admin/stores/{store_id}/plan"
+        for bad_end in ("۱۴۰۵-۱۰-۰۳", "not-a-date", "۲۰۲۰-۰۱-۰۱T۰۰:۰۰"):
+            bad = admin.post(
+                plan_confirm_url,
+                data={"plan": "pro", "ends_at": bad_end, "duration_days": "", "csrf": admin_token},
+                headers=headers(),
+            )
+            assert bad.status_code == 400, bad_end
+        with SessionLocal() as db:
+            still_pro = db.scalar(select(Subscription).where(
+                Subscription.store_id == store_id, Subscription.status == "active"
+            ))
+            assert still_pro is not None and still_pro.id == pro_id
+
+        confirm_manual = admin.post(
+            plan_confirm_url,
+            data={
+                "plan": "pro", "ends_at": localized_target, "duration_days": "",
+                "csrf": admin_token,
+            },
+            headers=headers(), follow_redirects=False,
+        )
+        assert confirm_manual.status_code == 200
+        assert "تاریخ پایان دستی" in confirm_manual.text
+        assert f'name="ends_at" value="{target_raw}"' in confirm_manual.text
+        assert format_jalali_datetime(target) in confirm_manual.text
+
+        manual = admin.post(
+            plan_url,
+            data={"plan": "pro", "ends_at": localized_target, "csrf": admin_token},
+            headers=headers(), follow_redirects=False,
+        )
+        assert manual.status_code == 303 and manual.headers["location"] == "/admin"
+        with SessionLocal() as db:
+            old_pro = db.get(Subscription, pro_id)
+            assert old_pro is not None and old_pro.status == "expired"
+            new_pro = db.scalar(select(Subscription).where(
+                Subscription.store_id == store_id, Subscription.status == "active"
+            ))
+            assert new_pro is not None and new_pro.plan == "pro"
+            assert new_pro.ends_at is not None and new_pro.ends_at == target
+        detail_manual = admin.get(f"/admin/stores/{store_id}")
+        assert detail_manual.status_code == 200
+        assert format_jalali_datetime(target) in detail_manual.text
+        assert f'name="ends_at" type="datetime-local" value="{target_raw}"' in detail_manual.text
+        assert '<html lang="fa" dir="rtl">' in detail_manual.text
+        assert "default-src 'self'" in detail_manual.headers["content-security-policy"]
     finally:
         admin.__exit__(None, None, None)

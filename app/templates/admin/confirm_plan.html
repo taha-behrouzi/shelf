@@ -38,19 +38,19 @@
         <dt>نحوه محاسبه دوره</dt>
         <dd>
           {% if change.duration_days is not none %}
-          {{ change.duration_days }} روز — {{ preview.base_note }}
+          {{ change.duration_days|fa_number }} روز — {{ preview.base_note }}
           {% else %}
           تاریخ پایان دستی — {{ preview.base_note }}
           {% endif %}
         </dd>
       </div>
       {% if preview.old_end %}
-      <div><dt>پایان فعلی (UTC)</dt><dd dir="ltr">{{ preview.old_end.strftime('%Y-%m-%d %H:%M') }}</dd></div>
+      <div><dt>پایان فعلی (به وقت تهران)</dt><dd>{{ preview.old_end|jalali_datetime }}</dd></div>
       {% endif %}
       <div>
-        <dt>پایان جدید (UTC)</dt>
-        <dd dir="ltr">
-          {% if preview.unlimited %}نامحدود{% elif preview.new_end %}{{ preview.new_end.strftime('%Y-%m-%d %H:%M') }}{% else %}—{% endif %}
+        <dt>پایان جدید (به وقت تهران)</dt>
+        <dd>
+          {% if preview.unlimited %}نامحدود{% elif preview.new_end %}{{ preview.new_end|jalali_datetime }}{% else %}—{% endif %}
         </dd>
       </div>
       {% endif %}
