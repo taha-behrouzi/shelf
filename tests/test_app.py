@@ -3517,8 +3517,9 @@ def test_onboarding_guard_covers_all_seller_routes_and_blocks_mutations(client):
     now = datetime.now(timezone.utc)
     with SessionLocal() as db:
         user = db.scalar(select(User).where(User.instagram_handle == "guardseller"))
+        assert user is not None
         store = db.scalar(select(Store).where(Store.owner_user_id == user.id))
-        assert user is not None and store is not None and store.slug == "guard-store"
+        assert store is not None and store.slug == "guard-store"
         assert store.onboarding_completed_at is None
         user_id, store_id = user.id, store.id
         product = Product(
@@ -3702,7 +3703,8 @@ def test_onboarding_guard_covers_all_seller_routes_and_blocks_mutations(client):
         store = db.get(Store, store_id)
         assert store is not None and store.name == "Guard Store Onboarded"
         assert store.slug == "guard-store" and store.onboarding_completed_at is not None
-        assert db.get(Product, product_id).title == "Guard Product"
+        guarded_product = db.get(Product, product_id)
+        assert guarded_product is not None and guarded_product.title == "Guard Product"
 
 
 def test_localized_price_contact_inquiry_and_catalog_flows(client):
@@ -3950,7 +3952,8 @@ def test_localized_subscription_duration_admin_manual_date_and_audit_display(cli
             )
             assert bad.status_code == 400, bad_duration
         with SessionLocal() as db:
-            assert db.get(SubscriptionRequest, req_id).status == "pending"
+            pending_request = db.get(SubscriptionRequest, req_id)
+            assert pending_request is not None and pending_request.status == "pending"
 
         confirm = admin.post(
             confirm_url,
@@ -4153,7 +4156,11 @@ def test_robots_and_dynamic_sitemap_visibility_and_host_safety(client):
     ns = {"sm": "http://www.sitemaps.org/schemas/sitemap/0.9"}
     assert root.tag == "{http://www.sitemaps.org/schemas/sitemap/0.9}urlset"
     url_nodes = root.findall("sm:url", ns)
-    locs = [node.find("sm:loc", ns).text for node in url_nodes]
+    locs = []
+    for node in url_nodes:
+        loc_node = node.find("sm:loc", ns)
+        assert loc_node is not None and loc_node.text
+        locs.append(loc_node.text)
     assert len(locs) == len(set(locs))
     for expected in (
         "http://testserver/", "http://testserver/catalog",
@@ -4171,11 +4178,16 @@ def test_robots_and_dynamic_sitemap_visibility_and_host_safety(client):
     ):
         assert all(forbidden not in loc for loc in locs), forbidden
     assert all(loc.startswith("http://testserver/") for loc in locs)
-    by_loc = {node.find("sm:loc", ns).text: node for node in url_nodes}
+    by_loc = {}
+    for node in url_nodes:
+        loc_node = node.find("sm:loc", ns)
+        assert loc_node is not None and loc_node.text
+        by_loc[loc_node.text] = node
     product_node = by_loc[f"http://testserver/seo-store/p/{public_product_id}"]
     lastmod = product_node.find("sm:lastmod", ns)
-    assert lastmod is not None and re.fullmatch(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z", lastmod.text)
-    assert by_loc["http://testserver/" ].find("sm:lastmod", ns) is not None
+    assert lastmod is not None and lastmod.text is not None
+    assert re.fullmatch(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z", lastmod.text)
+    assert by_loc["http://testserver/"].find("sm:lastmod", ns) is not None
     assert by_loc["http://testserver/privacy"].find("sm:lastmod", ns) is None
     assert by_loc["http://testserver/terms"].find("sm:lastmod", ns) is None
 
@@ -4272,8 +4284,9 @@ def test_dynamic_seo_metadata_canonical_social_previews_and_escaping(client):
     with SessionLocal() as db:
         store = db.scalar(select(Store).where(Store.slug == "meta-store"))
         product = db.scalar(select(Product).where(Product.title == "Meta Product"))
+        assert store is not None and product is not None
         image = db.scalar(select(ProductImage).where(ProductImage.product_id == product.id))
-        assert store and product and image
+        assert image is not None
         store_id, product_id, image_key = store.id, product.id, image.storage_key
         product_path = f"/meta-store/p/{product_id}"
 

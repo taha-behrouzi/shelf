@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from datetime import date, datetime, time, timedelta, timezone, tzinfo
 import re
+from typing import Any, cast
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 try:
@@ -79,7 +80,7 @@ def format_number(value: object, *, separator: bool = True) -> str:
         number = int(value)
     else:
         try:
-            number = int(value)
+            number = int(cast(Any, value))
         except (TypeError, ValueError):
             return persian_digits(value)
     if separator:
@@ -197,7 +198,7 @@ def _date_parts(value: datetime | date) -> tuple[int, int, int]:
     return gregorian_to_jalali(value.year, value.month, value.day)
 
 
-def format_jalali_date(value: datetime | date | None) -> str:
+def format_jalali_date(value: object) -> str:
     """Format a date/datetime as a Jalali date in Tehran time, e.g. ۳ تیر ۱۴۰۵."""
     if value is None:
         return "—"
@@ -210,7 +211,7 @@ def format_jalali_date(value: datetime | date | None) -> str:
     return f"{persian_digits(jd)} {JALALI_MONTHS[jm - 1]} {persian_digits(jy)}"
 
 
-def format_jalali_datetime(value: datetime | None, *, seconds: bool = False) -> str:
+def format_jalali_datetime(value: object, *, seconds: bool = False) -> str:
     """Format a datetime as a Jalali date and Tehran local time."""
     if value is None:
         return "—"

@@ -2431,10 +2431,8 @@ def catalog(
     q = q.strip()[:MAX_SEARCH_LENGTH]
     category = category.strip()[:40]
     availability = availability if availability in {"available", "unavailable"} else ""
-    min_price_value = parse_optional_price(min_price)
-    max_price_value = parse_optional_price(max_price)
-    min_price = min_price_value
-    max_price = max_price_value
+    min_price_filter = parse_optional_price(min_price)
+    max_price_filter = parse_optional_price(max_price)
     query = select(Product).join(Store).join(User, User.id == Store.owner_user_id).options(
         joinedload(Product.images), joinedload(Product.store), joinedload(Product.category)
     ).where(
@@ -2450,10 +2448,10 @@ def catalog(
         query = query.where(Product.is_available == True)
     if availability == "unavailable":
         query = query.where(Product.is_available == False)
-    if min_price is not None:
-        query = query.where(Product.price_toman >= min_price)
-    if max_price is not None:
-        query = query.where(Product.price_toman <= max_price)
+    if min_price_filter is not None:
+        query = query.where(Product.price_toman >= min_price_filter)
+    if max_price_filter is not None:
+        query = query.where(Product.price_toman <= max_price_filter)
     total = db.scalar(select(func.count()).select_from(query.order_by(None).subquery())) or 0
     pages = max(1, (total + 11) // 12)
     page_num = max(1, min(page_num, pages))
@@ -2463,10 +2461,12 @@ def catalog(
     cats = db.scalars(select(Category).order_by(Category.id)).all()
     pagination_query = urlencode({
         "q": q, "category": category, "availability": availability,
-        "min_price": "" if min_price is None else min_price,
-        "max_price": "" if max_price is None else max_price,
+        "min_price": "" if min_price_filter is None else min_price_filter,
+        "max_price": "" if max_price_filter is None else max_price_filter,
     })
-    active_filters = bool(q or category or availability or min_price is not None or max_price is not None)
+    active_filters = bool(
+        q or category or availability or min_price_filter is not None or max_price_filter is not None
+    )
     category_name = next((c.name_fa for c in cats if c.slug == category), None)
     page_suffix = f" — صفحه {format_number(page_num)}" if page_num > 1 else ""
     if q:
@@ -2491,7 +2491,7 @@ def catalog(
         next_path = f"/catalog?page_num={page_num + 1}" if page_num < pages else None
     return page(
         request, "public/catalog.html", products=items, q=q, categories=cats, category=category,
-        availability=availability, min_price=min_price, max_price=max_price, total=total,
+        availability=availability, min_price=min_price_filter, max_price=max_price_filter, total=total,
         page_num=page_num, pages=pages, pagination_query=pagination_query,
         seo=page_seo(
             title=title, description=description, path=canonical_path, robots=robots,
