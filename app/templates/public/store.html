@@ -22,7 +22,7 @@
   {% endif %}
   <div class="store-cover-wrap">
     {% if store.cover_key %}
-      <img src="/media/{{ store.cover_key }}" alt="" class="store-cover">
+      <img src="/media/{{ store.cover_key }}" alt="{{ store.name }}" class="store-cover">
     {% else %}
       <div class="store-cover-poster" aria-hidden="true">
         <span>SHELF®</span><b>{{ store.name }}</b><i></i>

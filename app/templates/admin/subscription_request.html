@@ -10,7 +10,6 @@
     <h1>درخواست <bdi>#{{ sub_req.id|fa_digits }}</bdi></h1>
     <div class="admin-meta admin-detail-meta">
       {{ icon('store') }}<a class="table-link" href="/admin/stores/{{ store.id }}">{{ store.name }}</a>
-      <span class="dot">·</span>
       <code dir="ltr">{{ store.slug }}</code>
       <span class="badge {{ subscription_request_status_classes.get(sub_req.status, 'badge-hidden') }}">{{ subscription_request_status_labels.get(sub_req.status, sub_req.status) }}</span>
     </div>

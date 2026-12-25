@@ -6,7 +6,7 @@
   <div class="page-head dashboard-head">
     <div>
       <span class="eyebrow">{{ icon('store') }} پنل فروشنده</span>
-      <h1>سلام {{ user.full_name }} <span class="wave">👋</span></h1>
+      <h1>سلام {{ user.full_name }}</h1>
       <p class="page-lead">ویترین، محصولات و درخواست‌های فروشگاهت را از این‌جا مدیریت کن.</p>
     </div>
     <div class="actions">
@@ -62,10 +62,10 @@
           <a class="link-arrow" href="/seller/inquiries"><span>همه درخواست‌ها</span>{{ icon('arrow-left') }}</a>
         </div>
         {% if inquiries %}
-        <ul class="mini-inquiries">
+        <ul class="admin-list">
           {% for i in inquiries %}
-          <li>
-            <div><b>{{ i.product_title_snapshot }}</b><small>{{ i.customer_name }}{% if i.created_at %} · <bdi>{{ i.created_at|jalali_date }}</bdi>{% endif %}</small></div>
+          <li class="admin-list-item">
+            <div class="admin-list-main"><b>{{ i.product_title_snapshot }}</b><small>{{ i.customer_name }}{% if i.created_at %} · <bdi>{{ i.created_at|jalali_date }}</bdi>{% endif %}</small></div>
             <span class="badge badge-{{ i.status }}">{{ status_labels.get(i.status, i.status) }}</span>
           </li>
           {% endfor %}
@@ -76,7 +76,7 @@
       </div>
     </div>
 
-    <div class="panel media-panel">
+    <div class="panel">
       <div class="panel-head">
         <h2>{{ icon('camera') }} لوگو و کاور فروشگاه</h2>
       </div>

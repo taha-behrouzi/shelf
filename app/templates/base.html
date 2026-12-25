@@ -35,7 +35,7 @@
   <div class="top-inner">
     <a class="brand" href="/" aria-label="شلف، صفحه اصلی">
       <span class="brand-mark" aria-hidden="true"><span></span></span>
-      <span class="brand-word">شلف<span class="brand-dot">.</span></span>
+      <span>شلف<span class="brand-dot">.</span></span>
     </a>
     <nav class="nav" aria-label="ناوبری اصلی">
       <a class="nav-link" href="/catalog">{{ icon('grid') }}<span>کاتالوگ</span></a>
@@ -45,7 +45,7 @@
         {% else %}
         <a class="nav-link" href="/seller/dashboard">{{ icon('store') }}<span>پنل من</span></a>
         {% endif %}
-        <form class="inline nav-form" method="post" action="/logout">
+        <form class="inline" method="post" action="/logout">
           <input type="hidden" name="csrf" value="{{ csrf }}">
           <button class="nav-link nav-button" type="submit">{{ icon('logout') }}<span>خروج</span></button>
         </form>
@@ -67,7 +67,7 @@
       <div class="footer-brand">
         <a class="brand" href="/" aria-label="شلف">
           <span class="brand-mark" aria-hidden="true"><span></span></span>
-          <span class="brand-word">شلف<span class="brand-dot">.</span></span>
+          <span>شلف<span class="brand-dot">.</span></span>
         </a>
         <p>شلف؛ ویترین ساده‌ی کسب‌وکار شما</p>
       </div>

@@ -58,9 +58,9 @@
 
   {% if users %}
   <div class="admin-table-wrap">
-    <table class="admin-table admin-users-table">
+    <table class="admin-table">
       <thead>
-        <tr><th>کاربر</th><th>نقش</th><th>وضعیت</th><th>فروشگاه</th><th>آخرین ورود</th><th>عضویت</th><th>عملیات</th></tr>
+        <tr><th scope="col">کاربر</th><th scope="col">نقش</th><th scope="col">وضعیت</th><th scope="col">فروشگاه</th><th scope="col">آخرین ورود</th><th scope="col">عضویت</th><th scope="col">عملیات</th></tr>
       </thead>
       <tbody>
         {% for u in users %}

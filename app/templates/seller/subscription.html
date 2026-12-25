@@ -13,7 +13,7 @@
     <p class="page-lead">وضعیت پلن، محدودیت محصولات و درخواست‌های اشتراک فروشگاه {{ store.name }} را از این‌جا پیگیری کنید.</p>
   </div>
 
-  <div class="stats subscription-stats">
+  <div class="stats">
     <div class="stat">
       <small>پلن فعلی</small>
       <b>{{ 'حرفه‌ای' if is_pro else 'رایگان' }}</b>
@@ -26,7 +26,7 @@
         {% if is_pro and display_sub and not display_sub.ends_at %}
         <span class="subscription-date-sep">·</span> نامحدود
         {% elif display_sub and display_sub.ends_at %}
-        <span class="subscription-date-sep">←</span> {{ display_sub.ends_at|jalali_date }}
+        {{ display_sub.ends_at|jalali_date }}
         {% endif %}
       </b>
       <span class="stat-tag">
@@ -46,7 +46,7 @@
       <b>{{ usage|fa_number }} <span class="stat-divider">/</span> {{ 'نامحدود' if is_pro else '۱۰' }}</b>
       <span class="stat-tag">{{ 'سقف محصولات فعال نامحدود است' if is_pro else 'سقف پلن رایگان ۱۰ محصول فعال است' }}</span>
       {% if not is_pro %}
-      <progress class="meter subscription-meter" max="{{ free_product_limit }}" value="{{ usage if usage < free_product_limit else free_product_limit }}">{{ usage|fa_number }} از {{ free_product_limit|fa_number }}</progress>
+      <progress class="meter subscription-meter" max="{{ free_product_limit }}" value="{{ usage if usage < free_product_limit else free_product_limit }}" aria-valuemin="0" aria-valuemax="{{ free_product_limit }}" aria-valuenow="{{ usage if usage < free_product_limit else free_product_limit }}">{{ usage|fa_number }} از {{ free_product_limit|fa_number }}</progress>
       {% endif %}
     </div>
   </div>
@@ -157,11 +157,11 @@
       <table class="admin-table">
         <thead>
           <tr>
-            <th>تاریخ ثبت</th>
-            <th>نوع درخواست</th>
-            <th>پلن درخواستی</th>
-            <th>وضعیت</th>
-            <th>تاریخ بررسی</th>
+            <th scope="col">تاریخ ثبت</th>
+            <th scope="col">نوع درخواست</th>
+            <th scope="col">پلن درخواستی</th>
+            <th scope="col">وضعیت</th>
+            <th scope="col">تاریخ بررسی</th>
           </tr>
         </thead>
         <tbody>

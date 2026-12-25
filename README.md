@@ -4,6 +4,7 @@ Persian-first catalog and inquiry app based on the Shelf PRD/MVP documents. This
 
 ## Included in this build
 - FastAPI + Jinja2 server-rendered Persian RTL UI.
+- Design system refinement: central design tokens (spacing scale, font sizes, radii, shadow scales) in `app/static/style.css`, RTL-safe logical CSS properties (`inset-inline-*`, `padding-inline-start`, `border-inline-end`, `text-align: start`), removal of dead/duplicate CSS rules and orphan template classes, meaningful image `alt` text, `scope="col"` table headers and ARIA values on progress meters, and removal of decorative animations (ticker marquee, wave emoji).
 - PostgreSQL via SQLAlchemy and Alembic, with unique SKU and active-subscription partial indexes and check constraints.
 - Seller signup/login, one store per seller, onboarding, dashboard, store logo/cover management, inquiry inbox with status/private note, and product management (create, edit, delete).
 - Onboarding enforcement: every seller dashboard/feature route (GET and POST) depends on `require_onboarded_seller`, which redirects unonboarded sellers to `/seller/onboarding` before any route body or mutation runs. Non-sellers and sellers without a store receive 404; guests are redirected to login. Only `/seller/onboarding` remains reachable until onboarding completes, and re-submitting onboarding afterwards returns 409.

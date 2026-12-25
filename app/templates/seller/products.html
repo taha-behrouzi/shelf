@@ -14,7 +14,7 @@
     </div>
   </div>
 
-  <nav class="filter-tabs product-tabs" aria-label="بخش محصولات">
+  <nav class="filter-tabs" aria-label="بخش محصولات">
     <a href="/seller/products" class="{% if not archived_view %}active{% endif %}">محصولات فعال ({{ active_count|fa_number }})</a>
     <a href="/seller/products?view=archived" class="{% if archived_view %}active{% endif %}">آرشیو ({{ archived_count|fa_number }})</a>
   </nav>
@@ -36,7 +36,7 @@
       <div class="pc-body">
         <div class="manage-meta">
           <span class="badge {{ product_status_classes.get(p.status, 'badge-hidden') }}">{{ product_status_labels.get(p.status, p.status) }}</span>
-          <span class="pc-meta manage-stock">{{ 'موجود' if p.is_available else 'ناموجود' }}</span>
+          <span class="pc-meta">{{ 'موجود' if p.is_available else 'ناموجود' }}</span>
         </div>
         <b class="pc-title">{{ p.title }}</b>
         <div class="pc-price"><strong>{{ p.price_toman|toman }}</strong></div>

@@ -69,7 +69,6 @@
           <h2><a href="/admin/stores/{{ s.id }}">{{ s.name }}</a></h2>
           <div class="admin-meta">
             {{ icon('user') }}<span dir="ltr">{{ s.owner.instagram_handle or s.owner.email or '—' }}</span>
-            <span class="dot">·</span>
             <code dir="ltr">{{ s.slug }}</code>
           </div>
         </div>
@@ -97,7 +96,7 @@
         </div>
       </div>
 
-      <form class="admin-form" method="post" action="/admin/stores/{{ s.id }}/plan/confirm">
+      <form method="post" action="/admin/stores/{{ s.id }}/plan/confirm">
         <input type="hidden" name="csrf" value="{{ csrf }}">
         <input type="hidden" name="next" value="/admin/stores">
         <div class="form-grid">

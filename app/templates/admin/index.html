@@ -97,7 +97,7 @@
           <div><small>حرفه‌ای فعال</small><b>{{ stats.active_pro|fa_number }}</b></div>
           <div><small>رایگان / بدون پلن فعال</small><b>{{ stats.free_stores|fa_number }}</b></div>
         </div>
-        <progress class="meter" max="{{ stats.total_stores if stats.total_stores > 0 else 1 }}" value="{{ stats.active_pro }}">{{ stats.active_pro|fa_number }} از {{ stats.total_stores|fa_number }}</progress>
+        <progress class="meter" max="{{ stats.total_stores if stats.total_stores > 0 else 1 }}" value="{{ stats.active_pro }}" aria-valuemin="0" aria-valuemax="{{ stats.total_stores if stats.total_stores > 0 else 1 }}" aria-valuenow="{{ stats.active_pro }}">{{ stats.active_pro|fa_number }} از {{ stats.total_stores|fa_number }}</progress>
         <p class="panel-note plan-note">اشتراک‌های حرفه‌ای منقضی‌شده در بخش رایگان شمرده می‌شوند و با نخستین بازدید فروشنده به‌صورت خودکار به پلن رایگان تبدیل می‌شوند.</p>
       </section>
     </div>

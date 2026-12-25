@@ -39,9 +39,9 @@
 
   {% if items %}
   <div class="admin-table-wrap">
-    <table class="admin-table admin-audit-table">
+    <table class="admin-table">
       <thead>
-        <tr><th>زمان (به وقت تهران)</th><th>رویداد</th><th>اقدام‌کننده</th><th>موجودیت</th></tr>
+        <tr><th scope="col">زمان (به وقت تهران)</th><th scope="col">رویداد</th><th scope="col">اقدام‌کننده</th><th scope="col">موجودیت</th></tr>
       </thead>
       <tbody>
         {% for item in items %}

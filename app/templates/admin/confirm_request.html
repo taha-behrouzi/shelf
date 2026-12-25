@@ -3,7 +3,7 @@
 {% block title %}تأیید {{ 'درخواست اشتراک' if decision == 'approve' else 'رد درخواست' }} | مدیریت شلف{% endblock %}
 {% block content %}
 {% set active_tab = 'subscriptions' %}
-<section class="section admin-section confirm-section">
+<section class="section admin-section">
   <div class="form-header">
     <a class="back-link" href="/admin/subscriptions/requests/{{ sub_req.id }}">{{ icon('arrow-right') }}<span>بازگشت به درخواست</span></a>
     <span class="eyebrow">{{ icon('shield') }} تأیید اقدام مدیریتی</span>

@@ -10,7 +10,6 @@
     <h1>{{ store.name }}</h1>
     <div class="admin-meta admin-detail-meta">
       {{ icon('link') }}<code dir="ltr">{{ store.slug }}</code>
-      <span class="dot">·</span>
       {{ icon('clock') }}<span>{{ store.created_at|jalali_date if store.created_at else '—' }}</span>
     </div>
   </div>
@@ -234,7 +233,7 @@
     <div class="admin-table-wrap">
       <table class="admin-table">
         <thead>
-          <tr><th>محصول</th><th>دسته‌بندی</th><th>قیمت</th><th>موجودی</th><th>وضعیت</th><th>تاریخ ثبت</th></tr>
+          <tr><th scope="col">محصول</th><th scope="col">دسته‌بندی</th><th scope="col">قیمت</th><th scope="col">موجودی</th><th scope="col">وضعیت</th><th scope="col">تاریخ ثبت</th></tr>
         </thead>
         <tbody>
           {% for p in products %}
@@ -242,7 +241,7 @@
             <td>
               <div class="table-product">
                 {% if p.images %}
-                <img class="admin-thumb" src="/media/{{ p.images[0].storage_key }}" alt="">
+                <img class="admin-thumb" src="/media/{{ p.images[0].storage_key }}" alt="{{ p.title }}">
                 {% else %}
                 <span class="admin-thumb admin-thumb-empty">{{ icon('image') }}</span>
                 {% endif %}
