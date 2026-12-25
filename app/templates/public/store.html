@@ -2,6 +2,7 @@
 {% from '_icons.html' import icon %}
 {% from '_macros.html' import product_card, contact_links %}
 {% set is_preview = preview|default(false) %}
+{% set has_contact = store.contact_phone or store.contact_email or store.contact_instagram or store.contact_telegram or store.contact_website %}
 {% block title %}{{ seo.title }}{% endblock %}
 {% block content %}
 <section class="store-hero">
@@ -38,6 +39,15 @@
       <span class="eyebrow">{{ icon('store') }} فروشگاه</span>
       <h1>{{ store.name }}</h1>
       <p>{{ store.description or 'به ویترین ما خوش آمدید.' }}</p>
+      <div class="store-meta-row">
+        {% if store.primary_category %}
+        <a class="meta-chip" href="/catalog?category={{ store.primary_category.slug }}">{{ icon('tag') }}<span>{{ store.primary_category.name_fa }}</span></a>
+        {% endif %}
+        <span class="meta-chip">{{ icon('package') }}<span>{{ store_total|fa_number }} محصول</span></span>
+        {% if has_contact %}
+        <a class="meta-chip" href="#contact">{{ icon('phone') }}<span>اطلاعات تماس</span></a>
+        {% endif %}
+      </div>
     </div>
     <div class="store-link">
       <span class="eyebrow">{{ icon('link') }} نشانی فروشگاه</span>
@@ -45,8 +55,8 @@
     </div>
   </div>
 </section>
-{% if store.contact_phone or store.contact_email or store.contact_instagram or store.contact_telegram or store.contact_website %}
-<section class="store-contact-panel" aria-label="اطلاعات تماس فروشگاه">
+{% if has_contact %}
+<section class="store-contact-panel" id="contact" aria-label="اطلاعات تماس فروشگاه">
   <div class="store-contact-head">
     <div>
       <span class="eyebrow">{{ icon('phone') }} ارتباط مستقیم</span>
@@ -57,22 +67,92 @@
   {{ contact_links(store) }}
 </section>
 {% endif %}
-<section class="section">
+<section class="section" id="products">
   <div class="section-head">
     <div>
       <span class="eyebrow">ویترین</span>
       <h2>محصولات</h2>
     </div>
   </div>
+  {% if not is_preview %}
+  <form class="filters-card" method="get" action="/{{ store.slug }}" aria-label="جست‌وجو و فیلتر محصولات فروشگاه">
+    <div class="filter-field filter-search">
+      <label for="store-q">جست‌وجو در فروشگاه</label>
+      <div class="input-icon">
+        {{ icon('search') }}
+        <input id="store-q" name="q" value="{{ q }}" placeholder="نام یا توضیح محصول...">
+      </div>
+    </div>
+    <div class="filter-field">
+      <label for="store-category">دسته‌بندی</label>
+      <select id="store-category" name="category">
+        <option value="">همه دسته‌ها</option>
+        {% for c in store_categories %}<option value="{{ c.slug }}" {% if category==c.slug %}selected{% endif %}>{{ c.name_fa }}</option>{% endfor %}
+      </select>
+    </div>
+    <div class="filter-field">
+      <label for="store-availability">وضعیت</label>
+      <select id="store-availability" name="availability">
+        <option value="">همه</option>
+        <option value="available" {% if availability=='available' %}selected{% endif %}>موجود</option>
+        <option value="unavailable" {% if availability=='unavailable' %}selected{% endif %}>ناموجود</option>
+      </select>
+    </div>
+    <div class="filter-field">
+      <label for="store-min-price">از قیمت</label>
+      <input id="store-min-price" name="min_price" type="number" min="0" value="{{ min_price if min_price is not none else '' }}" placeholder="حداقل">
+    </div>
+    <div class="filter-field">
+      <label for="store-max-price">تا قیمت</label>
+      <input id="store-max-price" name="max_price" type="number" min="0" value="{{ max_price if max_price is not none else '' }}" placeholder="حداکثر">
+    </div>
+    <div class="filter-field">
+      <label for="store-sort">مرتب‌سازی</label>
+      <select id="store-sort" name="sort">
+        <option value="newest" {% if sort=='newest' %}selected{% endif %}>تازه‌ترین</option>
+        <option value="price_asc" {% if sort=='price_asc' %}selected{% endif %}>ارزان‌ترین</option>
+        <option value="price_desc" {% if sort=='price_desc' %}selected{% endif %}>گران‌ترین</option>
+      </select>
+    </div>
+    <div class="filter-submit">
+      <button class="btn" type="submit">{{ icon('filter') }}<span>اعمال فیلتر</span></button>
+    </div>
+  </form>
+  <div class="results-bar">
+    <span class="eyebrow">نتیجه‌ها</span>
+    <span class="result-query">{{ total|fa_number }} محصول{% if q %} برای «{{ q }}»{% endif %}</span>
+    {% if active_filters %}
+    <a class="link-arrow filter-reset" href="/{{ store.slug }}#products">{{ icon('refresh') }}<span>پاک کردن فیلترها</span></a>
+    {% endif %}
+  </div>
+  {% else %}
+  <div class="results-bar">
+    <span class="eyebrow">ویترین</span>
+    <span class="result-query">{{ total|fa_number }} محصول</span>
+  </div>
+  {% endif %}
   <div class="grid">
     {% for p in products %}
-      {{ product_card(p, store_slug=store.slug, preview=is_preview, status_label=(product_status_labels.get(p.status, p.status) if is_preview else ''), status_class=(product_status_classes.get(p.status, 'badge-hidden') if is_preview else '')) }}
+      {{ product_card(p, show_category=true, store_slug=store.slug, preview=is_preview, status_label=(product_status_labels.get(p.status, p.status) if is_preview else ''), status_class=(product_status_classes.get(p.status, 'badge-hidden') if is_preview else '')) }}
     {% else %}
       <div class="empty-state">
+        {% if active_filters %}
+        {{ icon('search') }}
+        <p>محصولی با این فیلترها پیدا نشد.</p>
+        <a class="link-arrow" href="/{{ store.slug }}#products"><span>پاک کردن فیلترها</span>{{ icon('arrow-left') }}</a>
+        {% else %}
         {{ icon('package') }}
         <p>هنوز محصولی منتشر نشده است.</p>
+        {% endif %}
       </div>
     {% endfor %}
   </div>
+  {% if pages > 1 %}
+  <nav class="pagination" aria-label="صفحه‌بندی محصولات فروشگاه">
+    {% for n in range(1, pages + 1) %}
+      <a href="?{% if pagination_query %}{{ pagination_query }}&amp;{% endif %}page_num={{ n }}" {% if n==page_num %}aria-current="page"{% endif %}>{{ n|fa_number }}</a>
+    {% endfor %}
+  </nav>
+  {% endif %}
 </section>
 {% endblock %}

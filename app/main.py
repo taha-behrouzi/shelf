@@ -196,6 +196,16 @@ PRODUCT_STATUS_CLASSES = {
     "archived": "badge-archived",
 }
 PRODUCT_CREATE_STATUSES = {"draft", "published"}
+PRODUCT_SORTS = {"newest", "price_asc", "price_desc"}
+PRODUCT_PAGE_SIZE = 12
+
+
+def product_order_by(sort: str):
+    if sort == "price_asc":
+        return (Product.price_toman.asc(), Product.id.desc())
+    if sort == "price_desc":
+        return (Product.price_toman.desc(), Product.id.desc())
+    return (Product.created_at.desc(), Product.id.desc())
 
 
 def public_store_filters():
@@ -1690,17 +1700,28 @@ def store_publish(
 def store_preview(request: Request, user: User = Depends(require_onboarded_seller), db: Session = Depends(get_db)):
     if user.role != "seller":
         raise HTTPException(404)
-    store = owner_store(db, user)
+    store = db.scalar(
+        select(Store).options(joinedload(Store.primary_category))
+        .where(Store.owner_user_id == user.id)
+    )
+    if not store:
+        raise HTTPException(404)
     products = db.scalars(
-        select(Product).options(joinedload(Product.images)).where(
+        select(Product).options(joinedload(Product.images), joinedload(Product.category)).where(
             Product.store_id == store.id, Product.is_active == True, Product.status != "archived"
-        ).order_by(Product.created_at.desc())
+        ).order_by(Product.created_at.desc(), Product.id.desc())
     ).unique().all()
-    return page(request, "public/store.html", store=store, products=products, preview=True, seo=page_seo(
-        title=f"{store.name} | شلف",
-        description=store.description or f"پیش‌نمایش خصوصی فروشگاه {store.name} در شلف.",
-        path=None, robots="noindex, nofollow",
-    ))
+    return page(
+        request, "public/store.html", store=store, products=products, preview=True,
+        store_categories=[], store_total=len(products), q="", category="", availability="",
+        min_price=None, max_price=None, sort="newest", total=len(products),
+        page_num=1, pages=1, pagination_query="", active_filters=False,
+        seo=page_seo(
+            title=f"{store.name} | شلف",
+            description=store.description or f"پیش‌نمایش خصوصی فروشگاه {store.name} در شلف.",
+            path=None, robots="noindex, nofollow",
+        ),
+    )
 
 
 @app.get("/seller/store/preview/p/{product_id}")
@@ -1719,11 +1740,15 @@ def store_preview_product(
     )
     if not product:
         raise HTTPException(404)
-    return page(request, "public/product.html", store=store, product=product, preview=True, seo=page_seo(
-        title=f"{product.title} | {store.name} | شلف",
-        description=product.description.strip() or f"پیش‌نمایش خصوصی محصول {product.title} در فروشگاه {store.name}.",
-        path=None, robots="noindex, nofollow",
-    ))
+    return page(
+        request, "public/product.html", store=store, product=product, preview=True,
+        related_products=[],
+        seo=page_seo(
+            title=f"{product.title} | {store.name} | شلف",
+            description=product.description.strip() or f"پیش‌نمایش خصوصی محصول {product.title} در فروشگاه {store.name}.",
+            path=None, robots="noindex, nofollow",
+        ),
+    )
 
 
 def seller_account_page(request, user_id: int, db: Session, error: str | None = None, notice: str | None = None):
@@ -2425,12 +2450,13 @@ def inquiry_update(
 @app.get("/catalog")
 def catalog(
     request: Request, q: str = "", category: str = "", availability: str = "",
-    min_price: str = "", max_price: str = "", page_num: int = 1,
+    min_price: str = "", max_price: str = "", sort: str = "newest", page_num: int = 1,
     db: Session = Depends(get_db),
 ):
     q = q.strip()[:MAX_SEARCH_LENGTH]
     category = category.strip()[:40]
     availability = availability if availability in {"available", "unavailable"} else ""
+    sort = sort if sort in PRODUCT_SORTS else "newest"
     min_price_filter = parse_optional_price(min_price)
     max_price_filter = parse_optional_price(max_price)
     query = select(Product).join(Store).join(User, User.id == Store.owner_user_id).options(
@@ -2453,19 +2479,24 @@ def catalog(
     if max_price_filter is not None:
         query = query.where(Product.price_toman <= max_price_filter)
     total = db.scalar(select(func.count()).select_from(query.order_by(None).subquery())) or 0
-    pages = max(1, (total + 11) // 12)
+    pages = max(1, (total + PRODUCT_PAGE_SIZE - 1) // PRODUCT_PAGE_SIZE)
     page_num = max(1, min(page_num, pages))
     items = db.scalars(
-        query.order_by(Product.created_at.desc()).offset((page_num - 1) * 12).limit(12)
+        query.order_by(*product_order_by(sort))
+        .offset((page_num - 1) * PRODUCT_PAGE_SIZE).limit(PRODUCT_PAGE_SIZE)
     ).unique().all()
     cats = db.scalars(select(Category).order_by(Category.id)).all()
     pagination_query = urlencode({
-        "q": q, "category": category, "availability": availability,
-        "min_price": "" if min_price_filter is None else min_price_filter,
-        "max_price": "" if max_price_filter is None else max_price_filter,
+        key: value for key, value in {
+            "q": q, "category": category, "availability": availability,
+            "min_price": "" if min_price_filter is None else min_price_filter,
+            "max_price": "" if max_price_filter is None else max_price_filter,
+            "sort": "" if sort == "newest" else sort,
+        }.items() if value not in ("", None)
     })
     active_filters = bool(
-        q or category or availability or min_price_filter is not None or max_price_filter is not None
+        q or category or availability or min_price_filter is not None
+        or max_price_filter is not None or sort != "newest"
     )
     category_name = next((c.name_fa for c in cats if c.slug == category), None)
     page_suffix = f" — صفحه {format_number(page_num)}" if page_num > 1 else ""
@@ -2491,7 +2522,8 @@ def catalog(
         next_path = f"/catalog?page_num={page_num + 1}" if page_num < pages else None
     return page(
         request, "public/catalog.html", products=items, q=q, categories=cats, category=category,
-        availability=availability, min_price=min_price_filter, max_price=max_price_filter, total=total,
+        availability=availability, min_price=min_price_filter, max_price=max_price_filter,
+        sort=sort, active_filters=active_filters, total=total,
         page_num=page_num, pages=pages, pagination_query=pagination_query,
         seo=page_seo(
             title=title, description=description, path=canonical_path, robots=robots,
@@ -3378,19 +3410,36 @@ def product_public(request: Request, slug: str, product_id: int = Path(ge=1, le=
     )
     if not p:
         raise HTTPException(404)
+    related_products = db.scalars(
+        select(Product).join(Store, Store.id == Product.store_id)
+        .join(User, User.id == Store.owner_user_id)
+        .options(joinedload(Product.images), joinedload(Product.category), joinedload(Product.store))
+        .where(
+            *public_product_filters(), *public_store_filters(), Product.id != p.id,
+            or_(Product.category_id == p.category_id, Product.store_id == store.id),
+        )
+        .order_by(
+            case((Product.category_id == p.category_id, 0), else_=1),
+            Product.created_at.desc(), Product.id.desc(),
+        )
+        .limit(4)
+    ).unique().all()
     seo_image_path, seo_image_alt = product_og_image(p, store)
     availability_label = "موجود" if p.is_available else "ناموجود"
     fallback_description = (
         f"{p.title} در فروشگاه {store.name}؛ قیمت {format_toman(p.price_toman)} ({availability_label})."
     )
-    return page(request, "public/product.html", store=store, product=p, seo=page_seo(
-        title=f"{p.title} | {store.name} | شلف",
-        description=p.description.strip() or fallback_description,
-        path=f"/{store.slug}/p/{p.id}",
-        og_type="product",
-        image_path=seo_image_path,
-        image_alt=seo_image_alt or p.title,
-    ))
+    return page(
+        request, "public/product.html", store=store, product=p, related_products=related_products,
+        seo=page_seo(
+            title=f"{p.title} | {store.name} | شلف",
+            description=p.description.strip() or fallback_description,
+            path=f"/{store.slug}/p/{p.id}",
+            og_type="product",
+            image_path=seo_image_path,
+            image_alt=seo_image_alt or p.title,
+        ),
+    )
 
 
 @app.post("/{slug}/p/{product_id}/inquire")
@@ -3439,23 +3488,110 @@ def inquire(
 
 
 @app.get("/{slug}")
-def store_public(request: Request, slug: str, db: Session = Depends(get_db)):
-    store = db.scalar(select(Store).join(User, User.id == Store.owner_user_id).where(
-        Store.slug == slug, *public_store_filters(),
-    ))
+def store_public(
+    request: Request, slug: str, q: str = "", category: str = "", availability: str = "",
+    min_price: str = "", max_price: str = "", sort: str = "newest", page_num: int = 1,
+    db: Session = Depends(get_db),
+):
+    store = db.scalar(
+        select(Store).options(joinedload(Store.primary_category))
+        .join(User, User.id == Store.owner_user_id)
+        .where(Store.slug == slug, *public_store_filters())
+    )
     if not store:
         raise HTTPException(404)
-    products = db.scalars(
-        select(Product).options(joinedload(Product.images)).where(
+    q = q.strip()[:MAX_SEARCH_LENGTH]
+    category = category.strip()[:40]
+    availability = availability if availability in {"available", "unavailable"} else ""
+    sort = sort if sort in PRODUCT_SORTS else "newest"
+    min_price_filter = parse_optional_price(min_price)
+    max_price_filter = parse_optional_price(max_price)
+    store_categories = db.scalars(
+        select(Category).join(Product, Product.category_id == Category.id)
+        .where(Product.store_id == store.id, *public_product_filters())
+        .distinct().order_by(Category.id)
+    ).all()
+    store_total = db.scalar(
+        select(func.count(Product.id)).where(
             Product.store_id == store.id, *public_product_filters()
-        ).order_by(Product.created_at.desc())
+        )
+    ) or 0
+    query = select(Product).options(
+        joinedload(Product.images), joinedload(Product.category)
+    ).where(Product.store_id == store.id, *public_product_filters())
+    if q:
+        query = query.where(or_(
+            Product.title.ilike(f"%{q}%"), Product.description.ilike(f"%{q}%")
+        ))
+    if category:
+        query = query.join(Category, Product.category_id == Category.id).where(
+            Category.slug == category
+        )
+    if availability == "available":
+        query = query.where(Product.is_available == True)
+    elif availability == "unavailable":
+        query = query.where(Product.is_available == False)
+    if min_price_filter is not None:
+        query = query.where(Product.price_toman >= min_price_filter)
+    if max_price_filter is not None:
+        query = query.where(Product.price_toman <= max_price_filter)
+    total = db.scalar(select(func.count()).select_from(query.order_by(None).subquery())) or 0
+    pages = max(1, (total + PRODUCT_PAGE_SIZE - 1) // PRODUCT_PAGE_SIZE)
+    page_num = max(1, min(page_num, pages))
+    products = db.scalars(
+        query.order_by(*product_order_by(sort))
+        .offset((page_num - 1) * PRODUCT_PAGE_SIZE).limit(PRODUCT_PAGE_SIZE)
     ).unique().all()
+    pagination_query = urlencode({
+        key: value for key, value in {
+            "q": q, "category": category, "availability": availability,
+            "min_price": "" if min_price_filter is None else min_price_filter,
+            "max_price": "" if max_price_filter is None else max_price_filter,
+            "sort": "" if sort == "newest" else sort,
+        }.items() if value not in ("", None)
+    })
+    active_filters = bool(
+        q or category or availability or min_price_filter is not None
+        or max_price_filter is not None or sort != "newest"
+    )
+    category_name = next((c.name_fa for c in store_categories if c.slug == category), None)
+    page_suffix = f" — صفحه {format_number(page_num)}" if page_num > 1 else ""
+    if q:
+        title = f"جست‌وجو برای «{clean_meta_text(q, limit=60)}» در {store.name}{page_suffix} | شلف"
+    elif category_name:
+        title = f"{category_name} در {store.name}{page_suffix} | شلف"
+    else:
+        title = f"{store.name}{page_suffix} | شلف"
     seo_image_path, seo_image_alt = store_og_image(store)
-    fallback_description = f"ویترین آنلاین {store.name} در شلف؛ محصولات، قیمت‌ها و راه‌های تماس."
-    return page(request, "public/store.html", store=store, products=products, seo=page_seo(
-        title=f"{store.name} | شلف",
-        description=store.description or fallback_description,
-        path=f"/{store.slug}",
-        image_path=seo_image_path,
-        image_alt=seo_image_alt or f"ویترین فروشگاه {store.name}",
-    ))
+    if active_filters:
+        canonical_path = f"/{store.slug}"
+        robots = "noindex, follow"
+        prev_path = next_path = None
+        description = (
+            f"محصولات {store.name} در شلف؛ مرور محصولات بر اساس جست‌وجو، دسته‌بندی، "
+            "موجودی، قیمت و مرتب‌سازی."
+        )
+    else:
+        canonical_path = f"/{store.slug}" if page_num == 1 else f"/{store.slug}?page_num={page_num}"
+        robots = "index, follow"
+        prev_path = None if page_num == 1 else (
+            f"/{store.slug}" if page_num == 2 else f"/{store.slug}?page_num={page_num - 1}"
+        )
+        next_path = f"/{store.slug}?page_num={page_num + 1}" if page_num < pages else None
+        description = store.description or (
+            f"ویترین آنلاین {store.name} در شلف؛ محصولات، قیمت‌ها و راه‌های تماس."
+        )
+    return page(
+        request, "public/store.html", store=store, products=products,
+        store_categories=store_categories, store_total=store_total,
+        q=q, category=category, availability=availability,
+        min_price=min_price_filter, max_price=max_price_filter, sort=sort,
+        total=total, page_num=page_num, pages=pages, pagination_query=pagination_query,
+        active_filters=active_filters,
+        seo=page_seo(
+            title=title, description=description, path=canonical_path, robots=robots,
+            prev_path=prev_path, next_path=next_path,
+            image_path=seo_image_path,
+            image_alt=seo_image_alt or f"ویترین فروشگاه {store.name}",
+        ),
+    )

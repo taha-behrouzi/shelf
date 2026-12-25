@@ -51,6 +51,7 @@ class Store(Base):
     onboarding_completed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
     owner: Mapped[User] = relationship(back_populates="store")
+    primary_category: Mapped[Category | None] = relationship(foreign_keys=[primary_category_id])
     products: Mapped[list["Product"]] = relationship(back_populates="store")
 
 

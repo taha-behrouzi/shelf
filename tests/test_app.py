@@ -115,6 +115,21 @@ def create_product(
     )
 
 
+def add_product(
+    store_id, cat_id, title, *, price=120000, available=True, status="published",
+    active=True, description="Test description", created_at=None,
+):
+    with SessionLocal() as db:
+        product = Product(
+            store_id=store_id, category_id=cat_id, title=title, description=description,
+            price_toman=price, status=status, is_active=active, is_available=available,
+            created_at=created_at or datetime.now(timezone.utc),
+        )
+        db.add(product)
+        db.commit()
+        return product.id
+
+
 def test_health_public_pages_and_security_headers(client):
     r = client.get("/healthz")
     assert r.status_code == 200
@@ -4415,3 +4430,363 @@ def test_dynamic_seo_metadata_canonical_social_previews_and_escaping(client):
         assert admin_page.headers["x-robots-tag"] == "noindex, nofollow"
     finally:
         admin.__exit__(None, None, None)
+
+
+def test_storefront_category_contact_display_and_store_browsing(client):
+    assert signup(client, handle="browseseller", store="Browse Store").status_code == 303
+    assert onboard(client, slug="browse-store", name="Browse Store").status_code == 303
+    base_time = datetime.now(timezone.utc) - timedelta(days=1)
+    with SessionLocal() as db:
+        store = db.scalar(select(Store).where(Store.slug == "browse-store"))
+        assert store is not None
+        store_id = store.id
+        cats = db.scalars(select(Category).order_by(Category.id)).all()
+        assert len(cats) >= 3
+        c1, c2, c3 = cats[:3]
+        store.primary_category_id = c2.id
+        store.contact_phone = "0912 111 2233"
+        store.contact_email = "hello@example.com"
+        store.contact_instagram = "browse_shop"
+        store.contact_telegram = "browse_shop"
+        store.contact_website = "https://example.com/shop"
+        db.commit()
+        c1_id, c2_id, c3_id = c1.id, c2.id, c3.id
+        c1_slug, c2_slug, c3_slug = c1.slug, c2.slug, c3.slug
+        c1_name, c2_name, c3_name = c1.name_fa, c2.name_fa, c3.name_fa
+
+    product_ids = {}
+    for i in range(1, 15):
+        product_ids[i] = add_product(
+            store_id, c1_id if i <= 11 else c2_id, f"Product {i:02d}",
+            price=i * 10000, available=(i % 4 != 0),
+            description=("Special keyword item" if i in (2, 13) else f"Description {i}"),
+            created_at=base_time + timedelta(minutes=i),
+        )
+    draft_id = add_product(
+        store_id, c3_id, "Draft Browse Secret", status="draft",
+        created_at=base_time + timedelta(minutes=20),
+    )
+    add_product(
+        store_id, c3_id, "Unpublished Browse Secret", status="unpublished",
+        created_at=base_time + timedelta(minutes=21),
+    )
+    add_product(
+        store_id, c3_id, "Archived Browse Secret", status="archived",
+        created_at=base_time + timedelta(minutes=22),
+    )
+    add_product(
+        store_id, c3_id, "Inactive Browse Secret", active=False,
+        created_at=base_time + timedelta(minutes=23),
+    )
+
+    page = client.get("/browse-store")
+    assert page.status_code == 200
+    assert '<html lang="fa" dir="rtl">' in page.text
+    assert c2_name in page.text and f'href="/catalog?category={c2_slug}"' in page.text
+    assert "۱۴ محصول" in page.text
+    assert 'href="#contact"' in page.text and "store-contact-panel" in page.text
+    assert 'href="tel:09121112233"' in page.text
+    assert 'href="mailto:hello@example.com"' in page.text
+    assert 'href="https://instagram.com/browse_shop"' in page.text
+    assert 'href="https://t.me/browse_shop"' in page.text
+    assert 'href="https://example.com/shop"' in page.text
+    assert '<meta name="robots" content="index, follow">' in page.text
+    assert '<link rel="canonical" href="http://testserver/browse-store">' in page.text
+    assert page.text.count('class="product-card"') == 12
+    for secret in (
+        "Draft Browse Secret", "Unpublished Browse Secret",
+        "Archived Browse Secret", "Inactive Browse Secret",
+    ):
+        assert secret not in page.text
+    assert c3_name not in page.text
+    assert f'<option value="{c1_slug}"' in page.text
+    assert f'<option value="{c2_slug}"' in page.text
+    assert f'<option value="{c3_slug}"' not in page.text
+    assert '<span class="pc-availability">موجود</span>' in page.text
+    assert '<span class="pc-availability is-out">ناموجود</span>' in page.text
+    assert page.text.index("Product 14") < page.text.index("Product 13")
+    assert page.text.index("Product 13") < page.text.index("Product 03")
+    assert "Product 02" not in page.text and "Product 01" not in page.text
+    assert 'href="?page_num=1"' in page.text and 'href="?page_num=2"' in page.text
+    assert 'aria-current="page">۱<' in page.text
+
+    page2 = client.get("/browse-store?page_num=2")
+    assert page2.status_code == 200
+    assert "<title>Browse Store — صفحه ۲ | شلف</title>" in page2.text
+    assert '<link rel="canonical" href="http://testserver/browse-store?page_num=2">' in page2.text
+    assert '<link rel="prev" href="http://testserver/browse-store">' in page2.text
+    assert '<link rel="next"' not in page2.text
+    assert '<meta name="robots" content="index, follow">' in page2.text
+    assert page2.text.count('class="product-card"') == 2
+    assert page2.text.index("Product 02") < page2.text.index("Product 01")
+    assert "Product 14" not in page2.text
+    clamped = client.get("/browse-store?page_num=999")
+    assert '<link rel="canonical" href="http://testserver/browse-store?page_num=2">' in clamped.text
+    assert '<link rel="next"' not in clamped.text
+
+    asc = client.get("/browse-store?sort=price_asc")
+    assert asc.status_code == 200
+    assert '<meta name="robots" content="noindex, follow">' in asc.text
+    assert '<link rel="canonical" href="http://testserver/browse-store">' in asc.text
+    assert '<link rel="prev"' not in asc.text and '<link rel="next"' not in asc.text
+    assert "پاک کردن فیلترها" in asc.text
+    assert asc.text.index("Product 01") < asc.text.index("Product 02")
+    assert asc.text.index("Product 02") < asc.text.index("Product 03")
+    assert "Product 13" not in asc.text
+    assert 'href="?sort=price_asc&amp;page_num=2"' in asc.text
+    desc = client.get("/browse-store?sort=price_desc")
+    assert desc.text.index("Product 14") < desc.text.index("Product 13")
+    assert desc.text.index("Product 13") < desc.text.index("Product 03")
+    assert "Product 02" not in desc.text
+    assert '<meta name="robots" content="noindex, follow">' in desc.text
+
+    search = client.get("/browse-store", params={"q": "keyword"})
+    assert search.status_code == 200
+    assert "<title>جست‌وجو برای «keyword» در Browse Store | شلف</title>" in search.text
+    assert '<meta name="robots" content="noindex, follow">' in search.text
+    assert '<link rel="canonical" href="http://testserver/browse-store">' in search.text
+    assert '<link rel="prev"' not in search.text and '<link rel="next"' not in search.text
+    assert "۲ محصول" in search.text
+    assert search.text.count('class="product-card"') == 2
+    assert search.text.index("Product 13") < search.text.index("Product 02")
+    assert "Product 14" not in search.text
+    empty = client.get("/browse-store", params={"q": "absent-term"})
+    assert "محصولی با این فیلترها پیدا نشد." in empty.text
+    assert "۰ محصول" in empty.text
+    assert 'href="/browse-store#products"' in empty.text
+    xss = client.get("/browse-store", params={"q": '"><script>alert(1)</script>'})
+    assert xss.status_code == 200
+    assert "<script>alert(1)</script>" not in xss.text
+    assert "&lt;script&gt;alert(1)&lt;/script&gt;" in xss.text
+
+    category_page = client.get("/browse-store", params={"category": c2_slug})
+    assert f"<title>{c2_name} در Browse Store | شلف</title>" in category_page.text
+    assert '<meta name="robots" content="noindex, follow">' in category_page.text
+    assert "۳ محصول" in category_page.text
+    assert category_page.text.count('class="product-card"') == 3
+    assert all(f"Product {i:02d}" in category_page.text for i in (12, 13, 14))
+    assert "Product 11" not in category_page.text
+    assert f'<option value="{c2_slug}" selected>' in category_page.text
+
+    unavailable = client.get("/browse-store", params={"availability": "unavailable"})
+    assert "۳ محصول" in unavailable.text
+    assert unavailable.text.count('class="product-card"') == 3
+    assert unavailable.text.count('<span class="pc-availability is-out">ناموجود</span>') == 3
+    assert "Product 04" in unavailable.text and "Product 08" in unavailable.text
+    assert "Product 12" in unavailable.text and "Product 14" not in unavailable.text
+    available_page = client.get("/browse-store", params={"availability": "available"})
+    assert "۱۱ محصول" in available_page.text
+    assert available_page.text.count('class="product-card"') == 11
+    assert "Product 12" not in available_page.text
+    assert 'href="?page_num=2"' not in available_page.text
+
+    priced = client.get(
+        "/browse-store", params={"min_price": "۱۲۰۰۰۰", "max_price": "۱۳۰۰۰۰"},
+    )
+    assert "۲ محصول" in priced.text
+    assert priced.text.count('class="product-card"') == 2
+    assert "Product 13" in priced.text and "Product 12" in priced.text
+    assert "Product 14" not in priced.text and "Product 11" not in priced.text
+    assert 'name="min_price" type="number" min="0" value="120000"' in priced.text
+    assert 'name="max_price" type="number" min="0" value="130000"' in priced.text
+
+    qpage = client.get("/browse-store", params={"q": "Product"})
+    assert "۱۴ محصول" in qpage.text
+    assert 'href="?q=Product&amp;page_num=2"' in qpage.text
+    qpage2 = client.get("/browse-store", params={"q": "Product", "page_num": 2})
+    assert "<title>جست‌وجو برای «Product» در Browse Store — صفحه ۲ | شلف</title>" in qpage2.text
+    assert '<meta name="robots" content="noindex, follow">' in qpage2.text
+    assert qpage2.text.count('class="product-card"') == 2
+    assert qpage2.text.index("Product 02") < qpage2.text.index("Product 01")
+
+    detail = client.get(f"/browse-store/p/{product_ids[14]}")
+    assert detail.status_code == 200
+    assert 'class="breadcrumbs"' in detail.text and 'aria-label="مسیر صفحه"' in detail.text
+    assert f'href="/catalog?category={c2_slug}"' in detail.text
+    assert 'href="/browse-store"' in detail.text
+    assert "product-contact-panel" in detail.text and "store-contact-chips" in detail.text
+    assert 'href="tel:09121112233"' in detail.text
+    assert "محصولات مرتبط" in detail.text
+    assert client.get(f"/browse-store/p/{draft_id}").status_code == 404
+
+    preview = client.get("/seller/store/preview")
+    assert preview.status_code == 200
+    assert '<meta name="robots" content="noindex, nofollow">' in preview.text
+    assert 'rel="canonical"' not in preview.text
+    assert f'href="/catalog?category={c2_slug}"' in preview.text
+    assert "۱۶ محصول" in preview.text
+    assert preview.text.count('class="product-card"') == 16
+    assert "Draft Browse Secret" in preview.text and "Unpublished Browse Secret" in preview.text
+    assert "Archived Browse Secret" not in preview.text
+    assert "Inactive Browse Secret" not in preview.text
+    assert 'action="/browse-store"' not in preview.text
+    preview_product = client.get(f"/seller/store/preview/p/{draft_id}")
+    assert preview_product.status_code == 200
+    assert "Draft Browse Secret" in preview_product.text and c3_name in preview_product.text
+    assert f'href="/catalog?category={c3_slug}"' in preview_product.text
+    assert "محصولات مرتبط" not in preview_product.text
+
+    with SessionLocal() as db:
+        cleared = db.get(Store, store_id)
+        assert cleared is not None
+        for field in (
+            "contact_phone", "contact_email", "contact_instagram", "contact_telegram",
+            "contact_website",
+        ):
+            setattr(cleared, field, None)
+        db.commit()
+    cleared_store = client.get("/browse-store")
+    assert "store-contact-panel" not in cleared_store.text
+    assert 'href="#contact"' not in cleared_store.text
+    cleared_product = client.get(f"/browse-store/p/{product_ids[14]}")
+    assert "product-contact-panel" not in cleared_product.text
+    assert "store-contact-chips" not in cleared_product.text
+
+
+def test_catalog_sorting_availability_and_related_products_visibility(client):
+    assert signup(client, handle="relatedseller", store="Related Store").status_code == 303
+    assert onboard(client, slug="related-store", name="Related Store").status_code == 303
+    base_time = datetime.now(timezone.utc) - timedelta(days=1)
+    with SessionLocal() as db:
+        store_a = db.scalar(select(Store).where(Store.slug == "related-store"))
+        assert store_a is not None
+        cats = db.scalars(select(Category).order_by(Category.id)).all()
+        c1, c2 = cats[0], cats[1]
+        user_b = User(
+            full_name="Related Seller B", email="related-b@example.com",
+            instagram_handle="relatedb", password_hash=hash_password("Password123!"),
+            role="seller", is_active=True,
+        )
+        db.add(user_b)
+        db.flush()
+        store_b = Store(
+            owner_user_id=user_b.id, name="Other Related Store", slug="other-related-store",
+            description="Other related store", primary_category_id=c1.id,
+            is_public=True, is_published=True,
+            onboarding_completed_at=datetime.now(timezone.utc),
+        )
+        db.add(store_b)
+        db.flush()
+        user_c = User(
+            full_name="Hidden Seller C", email="hidden-c@example.com",
+            instagram_handle="hiddenc", password_hash=hash_password("Password123!"),
+            role="seller", is_active=True,
+        )
+        db.add(user_c)
+        db.flush()
+        store_c = Store(
+            owner_user_id=user_c.id, name="Hidden Related Store", slug="hidden-related-store",
+            description="Hidden related store", primary_category_id=c1.id,
+            is_public=True, is_published=False,
+            onboarding_completed_at=datetime.now(timezone.utc),
+        )
+        db.add(store_c)
+        db.commit()
+        store_a_id, store_b_id, store_c_id = store_a.id, store_b.id, store_c.id
+        cat1_id, cat2_id = c1.id, c2.id
+        cat1_name, cat2_name = c1.name_fa, c2.name_fa
+
+    current_id = add_product(
+        store_a_id, cat1_id, "Current Related Product", price=50000,
+        created_at=base_time + timedelta(minutes=1),
+    )
+    add_product(
+        store_a_id, cat2_id, "Same Store Other Category", price=40000, available=False,
+        created_at=base_time + timedelta(minutes=2),
+    )
+    add_product(
+        store_b_id, cat1_id, "Other Store Same Category 1", price=60000,
+        created_at=base_time + timedelta(minutes=3),
+    )
+    add_product(
+        store_b_id, cat1_id, "Other Store Same Category 2", price=70000, available=False,
+        created_at=base_time + timedelta(minutes=4),
+    )
+    add_product(
+        store_b_id, cat2_id, "Other Store Different Category", price=80000,
+        created_at=base_time + timedelta(minutes=5),
+    )
+    add_product(
+        store_b_id, cat1_id, "Related Draft Secret", price=10000,
+        status="draft", created_at=base_time,
+    )
+    add_product(
+        store_b_id, cat1_id, "Related Archived Secret", price=10000,
+        status="archived", created_at=base_time,
+    )
+    add_product(
+        store_b_id, cat1_id, "Related Inactive Secret", price=10000,
+        active=False, created_at=base_time,
+    )
+    add_product(
+        store_c_id, cat1_id, "Hidden Store Secret", price=11000,
+        created_at=base_time + timedelta(minutes=6),
+    )
+
+    assert client.get("/other-related-store").status_code == 200
+    assert client.get("/hidden-related-store").status_code == 404
+    assert client.get("/hidden-related-store?q=Hidden").status_code == 404
+
+    detail = client.get(f"/related-store/p/{current_id}")
+    assert detail.status_code == 200
+    assert 'class="section related-section"' in detail.text
+    related_html = detail.text.split('class="section related-section"', 1)[1]
+    assert related_html.count('class="product-card"') == 3
+    assert "Other Store Same Category 2" in related_html
+    assert "Other Store Same Category 1" in related_html
+    assert "Same Store Other Category" in related_html
+    assert "Current Related Product" not in related_html
+    assert "Other Store Different Category" not in detail.text
+    assert "Other Related Store" in related_html and "Related Store" in related_html
+    assert cat1_name in related_html and cat2_name in related_html
+    assert related_html.index("Other Store Same Category 2") < related_html.index(
+        "Other Store Same Category 1"
+    ) < related_html.index("Same Store Other Category")
+    for secret in (
+        "Related Draft Secret", "Related Archived Secret",
+        "Related Inactive Secret", "Hidden Store Secret",
+    ):
+        assert secret not in detail.text
+
+    catalog = client.get("/catalog")
+    assert catalog.status_code == 200
+    assert '<meta name="robots" content="index, follow">' in catalog.text
+    assert '<link rel="canonical" href="http://testserver/catalog">' in catalog.text
+    assert "پاک کردن فیلترها" not in catalog.text
+    assert catalog.text.count('class="product-card"') == 5
+    assert catalog.text.count('<span class="pc-availability is-out">ناموجود</span>') == 2
+    assert catalog.text.count('<span class="pc-availability">موجود</span>') == 3
+    assert cat1_name in catalog.text and cat2_name in catalog.text
+    assert "Related Store" in catalog.text and "Other Related Store" in catalog.text
+    for forbidden in (
+        "Related Draft Secret", "Related Archived Secret",
+        "Related Inactive Secret", "Hidden Store Secret",
+    ):
+        assert forbidden not in catalog.text
+
+    asc = client.get("/catalog?sort=price_asc")
+    assert asc.status_code == 200
+    assert '<meta name="robots" content="noindex, follow">' in asc.text
+    assert '<link rel="canonical" href="http://testserver/catalog">' in asc.text
+    assert '<link rel="prev"' not in asc.text and '<link rel="next"' not in asc.text
+    assert "پاک کردن فیلترها" in asc.text
+    asc_order = [
+        "Same Store Other Category", "Current Related Product",
+        "Other Store Same Category 1", "Other Store Same Category 2",
+        "Other Store Different Category",
+    ]
+    asc_positions = [asc.text.index(title) for title in asc_order]
+    assert asc_positions == sorted(asc_positions)
+    desc = client.get("/catalog?sort=price_desc")
+    desc_positions = [desc.text.index(title) for title in asc_order]
+    assert desc_positions == sorted(desc_positions, reverse=True)
+    assert '<meta name="robots" content="noindex, follow">' in desc.text
+    invalid_sort = client.get("/catalog?sort=not-a-sort")
+    assert '<meta name="robots" content="index, follow">' in invalid_sort.text
+    assert "پاک کردن فیلترها" not in invalid_sort.text
+    unavailable = client.get("/catalog", params={"availability": "unavailable", "sort": "price_desc"})
+    assert '<meta name="robots" content="noindex, follow">' in unavailable.text
+    assert unavailable.text.count('class="product-card"') == 2
+    assert unavailable.text.index("Other Store Same Category 2") < unavailable.text.index(
+        "Same Store Other Category"
+    )

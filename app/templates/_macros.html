@@ -20,7 +20,14 @@
     </div>
     {% endif %}
     <b class="pc-title">{{ p.title }}</b>
-    <div class="pc-price"><strong>{{ p.price_toman|toman }}</strong></div>
+    <div class="pc-price">
+      <strong>{{ p.price_toman|toman }}</strong>
+      {% if p.is_available %}
+      <span class="pc-availability">موجود</span>
+      {% else %}
+      <span class="pc-availability is-out">ناموجود</span>
+      {% endif %}
+    </div>
   </div>
 </a>
 {%- endmacro %}

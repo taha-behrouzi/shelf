@@ -1,12 +1,28 @@
 {% extends 'base.html' %}
 {% from '_icons.html' import icon %}
-{% from '_macros.html' import contact_links %}
+{% from '_macros.html' import product_card, contact_links %}
 {% set is_preview = preview|default(false) %}
+{% set has_contact = store.contact_phone or store.contact_email or store.contact_instagram or store.contact_telegram or store.contact_website %}
 {% block title %}{{ seo.title }}{% endblock %}
 {% block content %}
 <section class="detail-section">
   <div class="detail-top">
     <a class="back-link" href="{% if is_preview %}/seller/store/preview{% else %}/{{ store.slug }}{% endif %}">{{ icon('arrow-right') }}<span>{{ store.name }}</span></a>
+    <nav class="breadcrumbs" aria-label="مسیر صفحه">
+      <a href="/">خانه</a>
+      <span aria-hidden="true">/</span>
+      {% if is_preview %}
+      <span>{{ store.name }}</span>
+      {% else %}
+      <a href="/{{ store.slug }}">{{ store.name }}</a>
+      {% endif %}
+      {% if product.category %}
+      <span aria-hidden="true">/</span>
+      <a href="/catalog?category={{ product.category.slug }}">{{ product.category.name_fa }}</a>
+      {% endif %}
+      <span aria-hidden="true">/</span>
+      <span class="breadcrumb-current" aria-current="page">{{ product.title }}</span>
+    </nav>
   </div>
   {% if is_preview %}
   <div class="preview-banner" role="status">
@@ -42,7 +58,22 @@
     <div class="product-info">
       <span class="eyebrow">{{ icon('store') }} {{ store.name }}</span>
       <h1>{{ product.title }}</h1>
-      {{ contact_links(store) }}
+      <div class="product-meta-row">
+        {% if product.category %}
+        <a class="meta-chip" href="/catalog?category={{ product.category.slug }}">{{ icon('tag') }}<span>{{ product.category.name_fa }}</span></a>
+        {% endif %}
+        {% if is_preview %}
+        <span class="meta-chip">{{ icon('store') }}<span>{{ store.name }}</span></span>
+        {% else %}
+        <a class="meta-chip" href="/{{ store.slug }}">{{ icon('store') }}<span>ویترین {{ store.name }}</span></a>
+        {% endif %}
+      </div>
+      {% if has_contact %}
+      <div class="product-contact-panel">
+        <span class="product-contact-label">{{ icon('phone') }} ارتباط مستقیم با فروشگاه</span>
+        {{ contact_links(store) }}
+      </div>
+      {% endif %}
       <p class="product-desc">{{ product.description }}</p>
       <div class="price-row">
         <h2 class="price">{{ product.price_toman|toman }}</h2>
@@ -82,4 +113,22 @@
     </div>
   </div>
 </section>
+{% if not is_preview and related_products %}
+<section class="section related-section" aria-label="محصولات مرتبط">
+  <div class="section-head">
+    <div>
+      <span class="eyebrow">{{ icon('spark') }} ادامه گشت‌وگذار</span>
+      <h2>محصولات مرتبط</h2>
+    </div>
+    {% if product.category %}
+    <a class="link-arrow" href="/catalog?category={{ product.category.slug }}"><span>همه محصولات {{ product.category.name_fa }}</span>{{ icon('arrow-left') }}</a>
+    {% endif %}
+  </div>
+  <div class="grid">
+    {% for p in related_products %}
+      {{ product_card(p, show_category=true, show_store=true) }}
+    {% endfor %}
+  </div>
+</section>
+{% endif %}
 {% endblock %}
