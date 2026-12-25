@@ -2,7 +2,7 @@
 {% from '_icons.html' import icon %}
 {% from '_macros.html' import product_card, contact_links %}
 {% set is_preview = preview|default(false) %}
-{% block title %}{{ store.name }} | شلف{% endblock %}
+{% block title %}{{ seo.title }}{% endblock %}
 {% block content %}
 <section class="store-hero">
   {% if is_preview %}

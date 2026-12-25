@@ -4085,3 +4085,320 @@ def test_localized_subscription_duration_admin_manual_date_and_audit_display(cli
         assert "default-src 'self'" in detail_manual.headers["content-security-policy"]
     finally:
         admin.__exit__(None, None, None)
+
+
+def test_robots_and_dynamic_sitemap_visibility_and_host_safety(client):
+    import xml.etree.ElementTree as ET
+
+    robots = client.get("/robots.txt")
+    assert robots.status_code == 200
+    assert robots.headers["content-type"].startswith("text/plain")
+    assert robots.headers["cache-control"] == "public, max-age=3600"
+    for line in (
+        "User-agent: *", "Allow: /", "Disallow: /admin", "Disallow: /seller",
+        "Disallow: /login", "Disallow: /signup", "Disallow: /logout",
+        "Sitemap: http://testserver/sitemap.xml",
+    ):
+        assert line in robots.text
+    with client.__class__(client.app, base_url="http://evil.example") as evil:
+        evil_robots = evil.get("/robots.txt")
+        assert evil_robots.status_code == 200
+        assert "Sitemap: http://testserver/sitemap.xml" in evil_robots.text
+        assert "evil.example" not in evil_robots.text
+
+    assert signup(client, handle="seoseller", store="SEO Store").status_code == 303
+    assert onboard(client, slug="seo-store", name="SEO Store").status_code == 303
+    assert create_product(client, title="SEO Product", sku="SEO-1", status="published").status_code == 303
+    assert create_product(client, title="Draft Product", sku="SEO-2", status="draft").status_code == 303
+    with SessionLocal() as db:
+        store = db.scalar(select(Store).where(Store.slug == "seo-store"))
+        public_product = db.scalar(select(Product).where(Product.title == "SEO Product"))
+        draft_product = db.scalar(select(Product).where(Product.title == "Draft Product"))
+        assert store and public_product and draft_product
+        store_id, public_product_id, draft_product_id = store.id, public_product.id, draft_product.id
+        archived = Product(
+            store_id=store_id, category_id=category_id(), title="Archived Product",
+            description="Archived", price_toman=45000, status="archived", is_active=True,
+        )
+        db.add(archived)
+        db.flush()
+        archived_id = archived.id
+        hidden_user = User(
+            full_name="Hidden Owner", email="hidden@example.com", instagram_handle="hiddenowner",
+            password_hash=hash_password("Password123!"), role="seller", is_active=True,
+        )
+        db.add(hidden_user)
+        db.flush()
+        hidden_store = Store(
+            owner_user_id=hidden_user.id, name="Hidden Store", slug="hidden-store",
+            is_public=True, is_published=False, onboarding_completed_at=datetime.now(timezone.utc),
+        )
+        db.add(hidden_store)
+        db.flush()
+        hidden_product = Product(
+            store_id=hidden_store.id, category_id=category_id(), title="Hidden Product",
+            description="Hidden", price_toman=55000, status="published", is_active=True,
+        )
+        db.add(hidden_product)
+        db.flush()
+        hidden_product_id = hidden_product.id
+        db.commit()
+
+    sitemap = client.get("/sitemap.xml")
+    assert sitemap.status_code == 200
+    assert sitemap.headers["content-type"].startswith("application/xml")
+    assert sitemap.headers["cache-control"] == "public, max-age=300"
+    assert "evil.example" not in sitemap.text
+    root = ET.fromstring(sitemap.text)
+    ns = {"sm": "http://www.sitemaps.org/schemas/sitemap/0.9"}
+    assert root.tag == "{http://www.sitemaps.org/schemas/sitemap/0.9}urlset"
+    url_nodes = root.findall("sm:url", ns)
+    locs = [node.find("sm:loc", ns).text for node in url_nodes]
+    assert len(locs) == len(set(locs))
+    for expected in (
+        "http://testserver/", "http://testserver/catalog",
+        "http://testserver/privacy", "http://testserver/terms",
+        "http://testserver/seo-store",
+        f"http://testserver/seo-store/p/{public_product_id}",
+    ):
+        assert expected in locs
+    for forbidden in (
+        f"http://testserver/seo-store/p/{draft_product_id}",
+        f"http://testserver/seo-store/p/{archived_id}",
+        "http://testserver/hidden-store",
+        f"http://testserver/hidden-store/p/{hidden_product_id}",
+        "/seller/", "/admin", "/login", "/signup", "/preview",
+    ):
+        assert all(forbidden not in loc for loc in locs), forbidden
+    assert all(loc.startswith("http://testserver/") for loc in locs)
+    by_loc = {node.find("sm:loc", ns).text: node for node in url_nodes}
+    product_node = by_loc[f"http://testserver/seo-store/p/{public_product_id}"]
+    lastmod = product_node.find("sm:lastmod", ns)
+    assert lastmod is not None and re.fullmatch(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z", lastmod.text)
+    assert by_loc["http://testserver/" ].find("sm:lastmod", ns) is not None
+    assert by_loc["http://testserver/privacy"].find("sm:lastmod", ns) is None
+    assert by_loc["http://testserver/terms"].find("sm:lastmod", ns) is None
+
+    with client.__class__(client.app, base_url="http://evil.example") as evil:
+        evil_sitemap = evil.get("/sitemap.xml")
+        assert evil_sitemap.status_code == 200
+        assert "http://testserver/seo-store" in evil_sitemap.text
+        assert "evil.example" not in evil_sitemap.text
+        ET.fromstring(evil_sitemap.text)
+
+    # Hidden and non-public products/stores remain 404 and never leak into the sitemap.
+    assert client.get("/hidden-store").status_code == 404
+    assert client.get(f"/seo-store/p/{draft_product_id}").status_code == 404
+    assert client.get(f"/seo-store/p/{archived_id}").status_code == 404
+    assert client.get(f"/hidden-store/p/{hidden_product_id}").status_code == 404
+
+
+def test_dynamic_seo_metadata_canonical_social_previews_and_escaping(client):
+    home = client.get("/")
+    assert home.status_code == 200
+    assert "<title>شلف | ویترین آنلاین محصولات دست‌ساز و کاتالوگ فروشگاهی</title>" in home.text
+    assert '<meta name="description" content="شلف ویترین آنلاین' in home.text
+    assert '<meta name="robots" content="index, follow">' in home.text
+    assert '<link rel="canonical" href="http://testserver/">' in home.text
+    assert '<meta property="og:site_name" content="شلف">' in home.text
+    assert '<meta property="og:locale" content="fa_IR">' in home.text
+    assert '<meta property="og:type" content="website">' in home.text
+    assert '<meta property="og:title" content="شلف | ویترین آنلاین محصولات دست‌ساز و کاتالوگ فروشگاهی">' in home.text
+    assert '<meta property="og:url" content="http://testserver/">' in home.text
+    assert '<meta property="og:image" content="http://testserver/static/og-default.png">' in home.text
+    assert '<meta property="og:image:alt" content="شلف | ویترین آنلاین محصولات دست‌ساز و کاتالوگ فروشگاهی">' in home.text
+    assert '<meta name="twitter:card" content="summary_large_image">' in home.text
+    assert '<meta name="twitter:image" content="http://testserver/static/og-default.png">' in home.text
+    assert '<meta name="theme-color" content="#c92a1d">' in home.text
+    assert '<meta name="robots" content="noindex' not in home.text
+
+    og_image = client.get("/static/og-default.png")
+    assert og_image.status_code == 200
+    assert og_image.headers["content-type"] == "image/png"
+    with Image.open(io.BytesIO(og_image.content)) as image:
+        assert image.format == "PNG" and image.size == (1200, 630)
+
+    privacy = client.get("/privacy")
+    assert "<title>حریم خصوصی | شلف</title>" in privacy.text
+    assert '<link rel="canonical" href="http://testserver/privacy">' in privacy.text
+    assert "شلف اطلاعاتی را که فروشنده هنگام ساخت فروشگاه" in privacy.text
+    assert '<meta name="description" content="شلف اطلاعاتی را که فروشنده هنگام ساخت فروشگاه' in privacy.text
+    terms = client.get("/terms")
+    assert "<title>شرایط استفاده | شلف</title>" in terms.text
+    assert '<link rel="canonical" href="http://testserver/terms">' in terms.text
+    assert terms.text.count('name="description"') == 1
+    assert privacy.text != terms.text
+
+    for path, title in (
+        ("/login", "ورود به حساب | شلف"),
+        ("/signup", "ساخت فروشگاه | شلف"),
+    ):
+        auth = client.get(path)
+        assert auth.status_code == 200
+        assert f"<title>{title}</title>" in auth.text
+        assert '<meta name="robots" content="noindex, nofollow">' in auth.text
+        assert 'rel="canonical"' not in auth.text
+        assert 'property="og:' not in auth.text
+        assert 'name="twitter:' not in auth.text
+        assert auth.headers["x-robots-tag"] == "noindex, nofollow"
+        assert auth.headers["cache-control"] == "no-store"
+
+    # Invalid signup/login error responses preserve noindex metadata.
+    token = csrf_from(client.get("/signup").text)
+    signup_error = client.post(
+        "/signup",
+        data={
+            "full_name": "x", "instagram_handle": "x", "store_name": "x",
+            "password": "short", "password_confirm": "mismatch", "csrf": token, "website": "",
+        },
+        headers=headers(),
+    )
+    assert signup_error.status_code == 200
+    assert "<title>ساخت فروشگاه | شلف</title>" in signup_error.text
+    assert '<meta name="robots" content="noindex, nofollow">' in signup_error.text
+    login_token = csrf_from(client.get("/login").text)
+    login_error = client.post(
+        "/login",
+        data={"identifier": "missing", "password": "wrong-password", "csrf": login_token, "website": ""},
+        headers=headers(),
+    )
+    assert login_error.status_code == 200
+    assert "<title>ورود به حساب | شلف</title>" in login_error.text
+    assert '<meta name="robots" content="noindex, nofollow">' in login_error.text
+
+    assert signup(client, handle="metaseller", store="Meta Store").status_code == 303
+    assert onboard(client, slug="meta-store", name="Meta Store").status_code == 303
+    assert create_product(client, title="Meta Product", sku="META-1", status="published").status_code == 303
+    with SessionLocal() as db:
+        store = db.scalar(select(Store).where(Store.slug == "meta-store"))
+        product = db.scalar(select(Product).where(Product.title == "Meta Product"))
+        image = db.scalar(select(ProductImage).where(ProductImage.product_id == product.id))
+        assert store and product and image
+        store_id, product_id, image_key = store.id, product.id, image.storage_key
+        product_path = f"/meta-store/p/{product_id}"
+
+    catalog = client.get("/catalog")
+    assert "<title>کاتالوگ محصولات | شلف</title>" in catalog.text
+    assert '<link rel="canonical" href="http://testserver/catalog">' in catalog.text
+    assert '<meta name="robots" content="index, follow">' in catalog.text
+    assert '<meta property="og:url" content="http://testserver/catalog">' in catalog.text
+    assert '<link rel="next"' not in catalog.text and '<link rel="prev"' not in catalog.text
+
+    for i in range(12):
+        with SessionLocal() as db:
+            db.add(Product(
+                store_id=store_id, category_id=category_id(), title=f"Catalog Item {i}",
+                description=f"Catalog description {i}", price_toman=10000 + i,
+                status="published", is_active=True,
+            ))
+            db.commit()
+    page2 = client.get("/catalog?page_num=2")
+    assert page2.status_code == 200
+    assert "<title>کاتالوگ محصولات — صفحه ۲ | شلف</title>" in page2.text
+    assert '<link rel="canonical" href="http://testserver/catalog?page_num=2">' in page2.text
+    assert '<link rel="prev" href="http://testserver/catalog">' in page2.text
+    assert '<link rel="next"' not in page2.text
+    assert '<meta name="robots" content="index, follow">' in page2.text
+    clamped = client.get("/catalog?page_num=999")
+    assert clamped.status_code == 200
+    assert '<link rel="canonical" href="http://testserver/catalog?page_num=2">' in clamped.text
+
+    filtered = client.get("/catalog?category=jewelry&availability=available&min_price=10000")
+    assert filtered.status_code == 200
+    assert "<title>زیورآلات | کاتالوگ شلف</title>" in filtered.text
+    assert '<meta name="robots" content="noindex, follow">' in filtered.text
+    assert '<link rel="canonical" href="http://testserver/catalog">' in filtered.text
+    assert '<link rel="prev"' not in filtered.text and '<link rel="next"' not in filtered.text
+    searched = client.get("/catalog?q=Meta")
+    assert searched.status_code == 200
+    assert "<title>جست‌وجو برای «Meta» | کاتالوگ شلف</title>" in searched.text
+    assert '<meta name="robots" content="noindex, follow">' in searched.text
+    assert '<link rel="canonical" href="http://testserver/catalog">' in searched.text
+    malicious_catalog = client.get("/catalog?q=%22%3E%3Cscript%3Ealert(1)%3C/script%3E")
+    assert malicious_catalog.status_code == 200
+    assert "<script>alert(1)</script>" not in malicious_catalog.text
+    assert "&lt;script&gt;" in malicious_catalog.text
+
+    store_page = client.get("/meta-store")
+    assert store_page.status_code == 200
+    assert "<title>Meta Store | شلف</title>" in store_page.text
+    assert '<meta name="description" content="Test store">' in store_page.text
+    assert '<link rel="canonical" href="http://testserver/meta-store">' in store_page.text
+    assert '<meta property="og:type" content="website">' in store_page.text
+    assert '<meta property="og:title" content="Meta Store | شلف">' in store_page.text
+    assert '<meta property="og:url" content="http://testserver/meta-store">' in store_page.text
+    assert '<meta property="og:image" content="http://testserver/static/og-default.png">' in store_page.text
+    assert '<meta property="og:image:alt" content="ویترین فروشگاه Meta Store">' in store_page.text
+    assert '<meta name="twitter:image" content="http://testserver/static/og-default.png">' in store_page.text
+    assert '<meta name="robots" content="index, follow">' in store_page.text
+
+    product_page = client.get(product_path)
+    assert product_page.status_code == 200
+    assert "<title>Meta Product | Meta Store | شلف</title>" in product_page.text
+    assert '<meta name="description" content="Test description">' in product_page.text
+    assert f'<link rel="canonical" href="http://testserver{product_path}">' in product_page.text
+    assert '<meta property="og:type" content="product">' in product_page.text
+    assert '<meta property="og:title" content="Meta Product | Meta Store | شلف">' in product_page.text
+    assert f'<meta property="og:url" content="http://testserver{product_path}">' in product_page.text
+    assert f'<meta property="og:image" content="http://testserver/media/{image_key}">' in product_page.text
+    assert '<meta property="og:image:alt" content="Meta Product">' in product_page.text
+    assert f'<meta name="twitter:image" content="http://testserver/media/{image_key}">' in product_page.text
+    assert '<meta name="robots" content="index, follow">' in product_page.text
+    assert client.get(f"/media/{image_key}").status_code == 200
+
+    # Store cover image overrides default social image.
+    csrf = csrf_from(client.get("/seller/store/settings").text)
+    upload = client.post(
+        "/seller/store/media",
+        data={"csrf": csrf, "remove_logo": "false", "remove_cover": "false"},
+        files={"cover": ("cover.png", png_bytes(), "image/png")},
+        headers=headers(), follow_redirects=False,
+    )
+    assert upload.status_code == 303
+    with SessionLocal() as db:
+        store = db.get(Store, store_id)
+        assert store is not None and store.cover_key
+        cover_key = store.cover_key
+        store.description = 'ویترین <script>alert(1)</script> & "نقل قول"'
+        store.name = 'فروشگاه <ویژه> & "تست"'
+        db.commit()
+    escaped_store = client.get("/meta-store")
+    assert escaped_store.status_code == 200
+    assert f'<meta property="og:image" content="http://testserver/media/{cover_key}">' in escaped_store.text
+    assert '<script>alert(1)</script>' not in escaped_store.text
+    assert "&lt;script&gt;alert(1)&lt;/script&gt; &amp; &#34;نقل قول&#34;" in escaped_store.text
+    assert "<title>فروشگاه &lt;ویژه&gt; &amp; &#34;تست&#34; | شلف</title>" in escaped_store.text
+    assert '<meta property="og:title" content="فروشگاه &lt;ویژه&gt; &amp; &#34;تست&#34; | شلف">' in escaped_store.text
+
+    # Host-header poisoning cannot alter canonical/social URLs.
+    with client.__class__(client.app, base_url="http://evil.example") as evil:
+        evil_home = evil.get("/")
+        assert evil_home.status_code == 200
+        assert '<link rel="canonical" href="http://testserver/">' in evil_home.text
+        assert "evil.example" not in evil_home.text
+        evil_product = evil.get(product_path)
+        assert evil_product.status_code == 200
+        assert f'<link rel="canonical" href="http://testserver{product_path}">' in evil_product.text
+        assert "evil.example" not in evil_product.text
+
+    # Private seller/admin pages and previews are noindex and expose no canonical/social metadata.
+    for path in ("/seller/dashboard", "/seller/store/preview", f"/seller/store/preview/p/{product_id}"):
+        private = client.get(path)
+        assert private.status_code == 200, path
+        assert '<meta name="robots" content="noindex, nofollow">' in private.text, path
+        assert 'rel="canonical"' not in private.text, path
+        assert 'property="og:' not in private.text, path
+        assert 'name="twitter:' not in private.text, path
+        assert private.headers["x-robots-tag"] == "noindex, nofollow", path
+
+    make_admin("seoadmin@example.com")
+    admin = login_as(client.app, "seoadmin@example.com", "AdminPassword123!")
+    try:
+        admin_page = admin.get("/admin")
+        assert admin_page.status_code == 200
+        assert '<meta name="robots" content="noindex, nofollow">' in admin_page.text
+        assert 'rel="canonical"' not in admin_page.text
+        assert 'property="og:' not in admin_page.text
+        assert admin_page.headers["x-robots-tag"] == "noindex, nofollow"
+    finally:
+        admin.__exit__(None, None, None)

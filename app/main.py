@@ -1,10 +1,11 @@
 from datetime import datetime, timedelta, timezone
 from pathlib import Path as FilePath
 from urllib.parse import urlsplit, urlencode
+from xml.sax.saxutils import escape as xml_escape
 import re, secrets, hashlib, io, os, logging, time, warnings, ipaddress, math
 from fastapi import FastAPI, Request, Depends, Form, UploadFile, File, HTTPException, Path
 from fastapi.exceptions import RequestValidationError
-from fastapi.responses import HTMLResponse, RedirectResponse, FileResponse, JSONResponse, PlainTextResponse
+from fastapi.responses import HTMLResponse, RedirectResponse, FileResponse, JSONResponse, PlainTextResponse, Response
 from starlette.concurrency import run_in_threadpool
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
@@ -65,7 +66,7 @@ CATEGORIES = [
 ]
 RESERVED = {
     "admin", "api", "catalog", "login", "logout", "signup", "seller", "static", "media",
-    "healthz", "health", "privacy", "terms", "robots.txt", "docs", "redoc", "openapi.json",
+    "healthz", "health", "privacy", "terms", "robots.txt", "sitemap.xml", "docs", "redoc", "openapi.json",
 }
 MAX_SEARCH_LENGTH = 120
 MAX_PRICE_TOMAN = 1_000_000_000_000_000
@@ -525,13 +526,103 @@ async def validation_error_handler(request: Request, exc: RequestValidationError
     return JSONResponse({"detail": "درخواست نامعتبر است."}, status_code=422)
 
 
+DEFAULT_SEO_TITLE = "شلف | کاتالوگ فروشگاهی"
+DEFAULT_SEO_DESCRIPTION = "شلف؛ ویترین آنلاین ساده و حرفه‌ای برای نمایش محصولات و دریافت درخواست مشتری."
+DEFAULT_OG_IMAGE_PATH = "/static/og-default.png"
+DEFAULT_OG_IMAGE_ALT = "شلف؛ ویترین آنلاین محصولات"
+
+
+def absolute_url(path: str = "/") -> str:
+    base = settings.public_base_url.rstrip("/")
+    if not path:
+        path = "/"
+    if not path.startswith("/"):
+        path = "/" + path
+    return base + path
+
+
+def clean_meta_text(value: str | None, fallback: str = "", limit: int = 160) -> str:
+    text = re.sub(r"[\x00-\x1f\x7f]+", " ", value or "")
+    text = re.sub(r"\s+", " ", text).strip()
+    if not text:
+        text = re.sub(r"[\x00-\x1f\x7f]+", " ", fallback or "")
+        text = re.sub(r"\s+", " ", text).strip()
+    if len(text) > limit:
+        cut = text[: max(1, limit - 1)].rstrip()
+        boundary = cut.rfind(" ")
+        if boundary >= max(1, limit - 48):
+            cut = cut[:boundary]
+        text = cut.rstrip(" ،,.;؛:—-") + "…"
+    return text
+
+
+def page_seo(
+    *, title: str, description: str, path: str | None = None,
+    robots: str = "index, follow", og_type: str = "website",
+    image_path: str | None = None, image_alt: str | None = None,
+    prev_path: str | None = None, next_path: str | None = None,
+) -> dict:
+    title = clean_meta_text(title, DEFAULT_SEO_TITLE, 180)
+    return {
+        "title": title,
+        "description": clean_meta_text(description, DEFAULT_SEO_DESCRIPTION),
+        "robots": robots,
+        "canonical": absolute_url(path) if path is not None else None,
+        "og_type": og_type,
+        "og_title": title,
+        "og_image": absolute_url(image_path or DEFAULT_OG_IMAGE_PATH),
+        "og_image_alt": clean_meta_text(image_alt or title, title, 120),
+        "prev_url": absolute_url(prev_path) if prev_path else None,
+        "next_url": absolute_url(next_path) if next_path else None,
+    }
+
+
+def default_seo(request: Request) -> dict:
+    path = request.url.path
+    private = path.startswith(("/admin", "/seller")) or path in {"/login", "/signup", "/logout"}
+    return page_seo(
+        title=DEFAULT_SEO_TITLE,
+        description=DEFAULT_SEO_DESCRIPTION,
+        path=None,
+        robots="noindex, nofollow" if private else "index, follow",
+    )
+
+
+LOGIN_SEO = page_seo(
+    title="ورود به حساب | شلف",
+    description="ورود فروشندگان و مدیران به شلف برای مدیریت ویترین، محصولات و درخواست‌های مشتری.",
+    path=None, robots="noindex, nofollow",
+)
+SIGNUP_SEO = page_seo(
+    title="ساخت فروشگاه | شلف",
+    description="ساخت فروشگاه آنلاین رایگان در شلف؛ در چند دقیقه ویترین محصولات خود را بسازید و درخواست مشتری دریافت کنید.",
+    path=None, robots="noindex, nofollow",
+)
+
+
+def store_og_image(store: Store) -> tuple[str | None, str | None]:
+    if store.cover_key:
+        return f"/media/{store.cover_key}", f"تصویر فروشگاه {store.name}"
+    if store.logo_key:
+        return f"/media/{store.logo_key}", f"لوگوی فروشگاه {store.name}"
+    return None, None
+
+
+def product_og_image(product: Product, store: Store) -> tuple[str | None, str | None]:
+    if product.images:
+        return f"/media/{product.images[0].storage_key}", product.title
+    return store_og_image(store)
+
+
 def ctx(request, **kw):
+    seo = kw.pop("seo", None) or default_seo(request)
     return {
         "request": request,
         "user": getattr(request.state, "user", None),
         "csrf": getattr(request.state, "csrf", ""),
         "anon_csrf": getattr(request.state, "anon_csrf", ""),
         "public_base_url": settings.public_base_url.rstrip("/"),
+        "seo": seo,
         "product_status_labels": PRODUCT_STATUS_LABELS,
         "product_status_classes": PRODUCT_STATUS_CLASSES,
         "subscription_request_status_labels": SUBSCRIPTION_REQUEST_STATUS_LABELS,
@@ -970,6 +1061,91 @@ def health_alias(db: Session = Depends(get_db)):
     return health(db)
 
 
+@app.get("/robots.txt")
+def robots_txt():
+    base = settings.public_base_url.rstrip("/")
+    body = "\n".join([
+        "User-agent: *",
+        "Allow: /",
+        "Disallow: /admin",
+        "Disallow: /seller",
+        "Disallow: /login",
+        "Disallow: /signup",
+        "Disallow: /logout",
+        "",
+        f"Sitemap: {base}/sitemap.xml",
+        "",
+    ])
+    return Response(
+        body, media_type="text/plain; charset=utf-8",
+        headers={"Cache-Control": "public, max-age=3600"},
+    )
+
+
+@app.get("/sitemap.xml")
+def sitemap_xml(db: Session = Depends(get_db)):
+    base = settings.public_base_url.rstrip("/")
+    store_rows = db.execute(
+        select(Store.slug, Store.created_at)
+        .join(User, User.id == Store.owner_user_id)
+        .where(*public_store_filters())
+        .order_by(Store.id)
+    ).all()
+    product_rows = db.execute(
+        select(Store.slug, Product.id, Product.updated_at, Product.created_at)
+        .select_from(Product)
+        .join(Store, Store.id == Product.store_id)
+        .join(User, User.id == Store.owner_user_id)
+        .where(*public_product_filters(), *public_store_filters())
+        .order_by(Product.id)
+    ).all()
+
+    def stamp(value):
+        return as_utc(value) if value is not None else None
+
+    product_entries = []
+    store_latest = {}
+    for slug, product_id, updated_at, created_at in product_rows:
+        latest = stamp(updated_at or created_at)
+        product_entries.append((slug, product_id, latest))
+        if latest is not None and (slug not in store_latest or latest > store_latest[slug]):
+            store_latest[slug] = latest
+    latest_public = max((latest for _, _, latest in product_entries if latest is not None), default=None)
+
+    def lastmod(value):
+        return value.strftime("%Y-%m-%dT%H:%M:%SZ") if value is not None else None
+
+    entries = [
+        (absolute_url("/"), lastmod(latest_public)),
+        (absolute_url("/catalog"), lastmod(latest_public)),
+        (absolute_url("/privacy"), None),
+        (absolute_url("/terms"), None),
+    ]
+    for slug, created_at in store_rows:
+        latest = stamp(created_at)
+        if slug in store_latest and (latest is None or store_latest[slug] > latest):
+            latest = store_latest[slug]
+        entries.append((absolute_url(f"/{slug}"), lastmod(latest)))
+    for slug, product_id, latest in product_entries:
+        entries.append((absolute_url(f"/{slug}/p/{product_id}"), lastmod(latest)))
+
+    chunks = [
+        '<?xml version="1.0" encoding="UTF-8"?>',
+        '<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">',
+    ]
+    for loc, mod in entries:
+        chunks.append("  <url>")
+        chunks.append(f"    <loc>{xml_escape(loc)}</loc>")
+        if mod:
+            chunks.append(f"    <lastmod>{mod}</lastmod>")
+        chunks.append("  </url>")
+    chunks.append("</urlset>")
+    return Response(
+        "\n".join(chunks) + "\n", media_type="application/xml; charset=utf-8",
+        headers={"Cache-Control": "public, max-age=300"},
+    )
+
+
 @app.get("/", response_class=HTMLResponse)
 def home(request: Request, db: Session = Depends(get_db)):
     products = db.scalars(
@@ -977,7 +1153,11 @@ def home(request: Request, db: Session = Depends(get_db)):
             *public_product_filters(), *public_store_filters(),
         ).order_by(Product.created_at.desc()).limit(8)
     ).all()
-    return page(request, "public/home.html", products=products)
+    return page(request, "public/home.html", products=products, seo=page_seo(
+        title="شلف | ویترین آنلاین محصولات دست‌ساز و کاتالوگ فروشگاهی",
+        description="شلف ویترین آنلاین ساده و حرفه‌ای برای فروشندگان است؛ محصولات، قیمت‌ها و راه‌های تماس را در یک لینک نمایش دهید و درخواست مشتری دریافت کنید.",
+        path="/",
+    ))
 
 
 PRIVACY_PARAGRAPHS = [
@@ -998,17 +1178,21 @@ TERMS_PARAGRAPHS = [
 
 @app.get("/privacy")
 def privacy(request: Request):
-    return page(request, "public/legal.html", title="حریم خصوصی", paragraphs=PRIVACY_PARAGRAPHS)
+    return page(request, "public/legal.html", title="حریم خصوصی", paragraphs=PRIVACY_PARAGRAPHS, seo=page_seo(
+        title="حریم خصوصی | شلف", description=PRIVACY_PARAGRAPHS[0], path="/privacy",
+    ))
 
 
 @app.get("/terms")
 def terms(request: Request):
-    return page(request, "public/legal.html", title="شرایط استفاده", paragraphs=TERMS_PARAGRAPHS)
+    return page(request, "public/legal.html", title="شرایط استفاده", paragraphs=TERMS_PARAGRAPHS, seo=page_seo(
+        title="شرایط استفاده | شلف", description=TERMS_PARAGRAPHS[0], path="/terms",
+    ))
 
 
 @app.get("/signup")
 def signup_page(request: Request):
-    return page(request, "auth/signup.html")
+    return page(request, "auth/signup.html", seo=SIGNUP_SEO)
 
 
 @app.post("/signup")
@@ -1030,9 +1214,9 @@ def signup(
         or len(password) < 8 or len(password) > MAX_PASSWORD_LENGTH
         or len(password_confirm) > MAX_PASSWORD_LENGTH or password != password_confirm
     ):
-        return page(request, "auth/signup.html", error="اطلاعات واردشده معتبر نیست یا رمزها یکسان نیستند.")
+        return page(request, "auth/signup.html", error="اطلاعات واردشده معتبر نیست یا رمزها یکسان نیستند.", seo=SIGNUP_SEO)
     if db.scalar(select(User).where(func.lower(User.instagram_handle) == handle)):
-        return page(request, "auth/signup.html", error="این شناسه اینستاگرام قبلاً ثبت شده است.")
+        return page(request, "auth/signup.html", error="این شناسه اینستاگرام قبلاً ثبت شده است.", seo=SIGNUP_SEO)
     try:
         user = User(full_name=name, instagram_handle=handle, password_hash=hash_password(password), role="seller")
         db.add(user)
@@ -1046,7 +1230,7 @@ def signup(
         db.commit()
     except IntegrityError:
         db.rollback()
-        return page(request, "auth/signup.html", error="این شناسه اینستاگرام قبلاً ثبت شده است.")
+        return page(request, "auth/signup.html", error="این شناسه اینستاگرام قبلاً ثبت شده است.", seo=SIGNUP_SEO)
     resp = RedirectResponse("/seller/onboarding", 303)
     request.state.session_rotated = True
     resp.set_cookie(
@@ -1058,7 +1242,7 @@ def signup(
 
 @app.get("/login")
 def login_page(request: Request):
-    return page(request, "auth/login.html")
+    return page(request, "auth/login.html", seo=LOGIN_SEO)
 
 
 @app.post("/login")
@@ -1074,21 +1258,21 @@ def login(
     enforce_rate_limit(db, request, "login-id", 5, 900, identity=ident[:254])
     if not ident or len(ident) > 254 or len(password) > MAX_PASSWORD_LENGTH:
         verify_password(DUMMY_PASSWORD_HASH, password[:MAX_PASSWORD_LENGTH])
-        return page(request, "auth/login.html", error="شناسه یا رمز عبور اشتباه است.")
+        return page(request, "auth/login.html", error="شناسه یا رمز عبور اشتباه است.", seo=LOGIN_SEO)
     user = db.scalar(select(User).where(
         or_(func.lower(User.instagram_handle) == ident, func.lower(User.email) == ident),
         User.is_active == True,
     ))
     password_ok = verify_password(user.password_hash if user else DUMMY_PASSWORD_HASH, password)
     if not user or not password_ok:
-        return page(request, "auth/login.html", error="شناسه یا رمز عبور اشتباه است.")
+        return page(request, "auth/login.html", error="شناسه یا رمز عبور اشتباه است.", seo=LOGIN_SEO)
     # Serialize session issuance with password changes and account deactivation.
     locked = db.scalar(
         select(User).where(User.id == user.id, User.is_active == True)
         .with_for_update().execution_options(populate_existing=True)
     )
     if locked is None or not constant_time_equals(locked.password_hash, user.password_hash):
-        return page(request, "auth/login.html", error="شناسه یا رمز عبور اشتباه است.")
+        return page(request, "auth/login.html", error="شناسه یا رمز عبور اشتباه است.", seo=LOGIN_SEO)
     user = locked
     if request.state.auth_session:
         old = db.get(AuthSession, request.state.auth_session.id)
@@ -1512,7 +1696,11 @@ def store_preview(request: Request, user: User = Depends(require_onboarded_selle
             Product.store_id == store.id, Product.is_active == True, Product.status != "archived"
         ).order_by(Product.created_at.desc())
     ).unique().all()
-    return page(request, "public/store.html", store=store, products=products, preview=True)
+    return page(request, "public/store.html", store=store, products=products, preview=True, seo=page_seo(
+        title=f"{store.name} | شلف",
+        description=store.description or f"پیش‌نمایش خصوصی فروشگاه {store.name} در شلف.",
+        path=None, robots="noindex, nofollow",
+    ))
 
 
 @app.get("/seller/store/preview/p/{product_id}")
@@ -1531,7 +1719,11 @@ def store_preview_product(
     )
     if not product:
         raise HTTPException(404)
-    return page(request, "public/product.html", store=store, product=product, preview=True)
+    return page(request, "public/product.html", store=store, product=product, preview=True, seo=page_seo(
+        title=f"{product.title} | {store.name} | شلف",
+        description=product.description.strip() or f"پیش‌نمایش خصوصی محصول {product.title} در فروشگاه {store.name}.",
+        path=None, robots="noindex, nofollow",
+    ))
 
 
 def seller_account_page(request, user_id: int, db: Session, error: str | None = None, notice: str | None = None):
@@ -2274,10 +2466,37 @@ def catalog(
         "min_price": "" if min_price is None else min_price,
         "max_price": "" if max_price is None else max_price,
     })
+    active_filters = bool(q or category or availability or min_price is not None or max_price is not None)
+    category_name = next((c.name_fa for c in cats if c.slug == category), None)
+    page_suffix = f" — صفحه {format_number(page_num)}" if page_num > 1 else ""
+    if q:
+        title = f"جست‌وجو برای «{clean_meta_text(q, limit=60)}»{page_suffix} | کاتالوگ شلف"
+        description = f"نتایج جست‌وجو برای «{q}» در کاتالوگ شلف؛ {format_number(total)} محصول یافت شد."
+    elif category_name:
+        title = f"{category_name}{page_suffix} | کاتالوگ شلف"
+        description = f"محصولات دسته‌بندی {category_name} در فروشگاه‌های فعال شلف؛ قیمت‌ها، موجودی و راه‌های تماس."
+    else:
+        title = f"کاتالوگ محصولات{page_suffix} | شلف"
+        description = "محصولات فروشگاه‌های فعال در شلف را بر اساس دسته‌بندی، موجودی و قیمت مرور کنید."
+    if active_filters:
+        canonical_path = "/catalog"
+        robots = "noindex, follow"
+        prev_path = next_path = None
+    else:
+        canonical_path = "/catalog" if page_num == 1 else f"/catalog?page_num={page_num}"
+        robots = "index, follow"
+        prev_path = None if page_num == 1 else (
+            "/catalog" if page_num == 2 else f"/catalog?page_num={page_num - 1}"
+        )
+        next_path = f"/catalog?page_num={page_num + 1}" if page_num < pages else None
     return page(
         request, "public/catalog.html", products=items, q=q, categories=cats, category=category,
         availability=availability, min_price=min_price, max_price=max_price, total=total,
         page_num=page_num, pages=pages, pagination_query=pagination_query,
+        seo=page_seo(
+            title=title, description=description, path=canonical_path, robots=robots,
+            prev_path=prev_path, next_path=next_path,
+        ),
     )
 
 
@@ -3159,7 +3378,19 @@ def product_public(request: Request, slug: str, product_id: int = Path(ge=1, le=
     )
     if not p:
         raise HTTPException(404)
-    return page(request, "public/product.html", store=store, product=p)
+    seo_image_path, seo_image_alt = product_og_image(p, store)
+    availability_label = "موجود" if p.is_available else "ناموجود"
+    fallback_description = (
+        f"{p.title} در فروشگاه {store.name}؛ قیمت {format_toman(p.price_toman)} ({availability_label})."
+    )
+    return page(request, "public/product.html", store=store, product=p, seo=page_seo(
+        title=f"{p.title} | {store.name} | شلف",
+        description=p.description.strip() or fallback_description,
+        path=f"/{store.slug}/p/{p.id}",
+        og_type="product",
+        image_path=seo_image_path,
+        image_alt=seo_image_alt or p.title,
+    ))
 
 
 @app.post("/{slug}/p/{product_id}/inquire")
@@ -3219,4 +3450,12 @@ def store_public(request: Request, slug: str, db: Session = Depends(get_db)):
             Product.store_id == store.id, *public_product_filters()
         ).order_by(Product.created_at.desc())
     ).unique().all()
-    return page(request, "public/store.html", store=store, products=products)
+    seo_image_path, seo_image_alt = store_og_image(store)
+    fallback_description = f"ویترین آنلاین {store.name} در شلف؛ محصولات، قیمت‌ها و راه‌های تماس."
+    return page(request, "public/store.html", store=store, products=products, seo=page_seo(
+        title=f"{store.name} | شلف",
+        description=store.description or fallback_description,
+        path=f"/{store.slug}",
+        image_path=seo_image_path,
+        image_alt=seo_image_alt or f"ویترین فروشگاه {store.name}",
+    ))
