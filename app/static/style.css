@@ -276,6 +276,7 @@ a.meta-chip:hover{border-color:var(--red);color:var(--red);transform:translateY(
 .status-dot{width:8px;height:8px;background:var(--green);display:inline-block;animation:pulseDot 2s ease-in-out infinite}
 .status.off .status-dot{background:var(--red)}
 .inquiry-card{background:var(--surface);border:1px solid var(--ink);padding:clamp(18px,3vw,26px);margin-top:24px;box-shadow:8px 8px 0 var(--ink)}
+.inquiry-card .alert{margin:0 0 18px}
 .form-head{display:flex;align-items:flex-start;gap:12px;margin-bottom:18px;padding-bottom:15px;border-bottom:1px solid var(--line)}
 .form-icon{width:42px;height:42px;display:grid;place-items:center;background:var(--ink);color:#fff;flex:0 0 auto}
 .form-head h3{font-size:17px;font-weight:900;line-height:1.5}

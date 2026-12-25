@@ -83,11 +83,12 @@
           <span class="status off"><span class="status-dot"></span>ناموجود</span>
         {% endif %}
       </div>
-      {% if request.query_params.get('sent') %}
-      <div class="success" role="status">{{ icon('check') }}<span>درخواست شما ثبت شد. فروشنده از طریق اطلاعات تماس واردشده با شما ارتباط می‌گیرد.</span></div>
+      {% if not is_preview and request.query_params.get('sent') == '1' %}
+      <div class="success" role="status" aria-live="polite">{{ icon('check') }}<span>درخواست شما ثبت شد. فروشنده از طریق اطلاعات تماس واردشده با شما ارتباط می‌گیرد.</span></div>
       {% endif %}
       {% if not is_preview %}
-      <form class="inquiry-card" method="post" action="/{{ store.slug }}/p/{{ product.id }}/inquire">
+      {% set form = inquiry_form|default({}) %}
+      <form class="inquiry-card" id="inquiry" method="post" action="/{{ store.slug }}/p/{{ product.id }}/inquire"{% if inquiry_error %} aria-describedby="inquiry-error"{% endif %}>
         <input type="hidden" name="csrf" value="{{ anon_csrf }}">
         <div class="form-head">
           <div class="form-icon">{{ icon('message') }}</div>
@@ -96,17 +97,20 @@
             <p class="muted">مشخصات و سؤال خود را بنویسید تا فروشنده با شما تماس بگیرد.</p>
           </div>
         </div>
+        {% if inquiry_error %}
+        <div class="alert" id="inquiry-error" role="alert">{{ icon('alert') }}<span>{{ inquiry_error }}</span></div>
+        {% endif %}
         <div class="form-grid">
-          <label class="field"><span>نام شما</span><input name="name" required maxlength="120"></label>
-          <label class="field"><span>شناسه اینستاگرام</span><input name="instagram" dir="auto" maxlength="60" placeholder="@username"></label>
-          <label class="field"><span>شماره تماس</span><input name="phone" dir="ltr" maxlength="20"></label>
-          <label class="field"><span>ایمیل (اختیاری)</span><input name="email" type="email" maxlength="254"></label>
-          <label class="field full"><span>پیام شما</span><textarea name="message" required maxlength="2000" rows="4"></textarea></label>
+          <label class="field"><span>نام شما</span><input name="name" required maxlength="120" value="{{ form.get('name', '') }}" autocomplete="name"></label>
+          <label class="field"><span>شناسه اینستاگرام</span><input name="instagram" dir="auto" maxlength="60" value="{{ form.get('instagram', '') }}" placeholder="@username" autocomplete="off"></label>
+          <label class="field"><span>شماره تماس</span><input name="phone" dir="ltr" inputmode="tel" maxlength="20" value="{{ form.get('phone', '') }}" placeholder="09120000000" autocomplete="tel"></label>
+          <label class="field"><span>ایمیل (اختیاری)</span><input name="email" type="email" maxlength="254" value="{{ form.get('email', '') }}" autocomplete="email"></label>
+          <label class="field full"><span>پیام شما</span><textarea name="message" required maxlength="2000" rows="4">{{ form.get('message', '') }}</textarea></label>
         </div>
         <div class="hp"><label>Website<input name="website" tabindex="-1" autocomplete="off"></label></div>
         <div class="form-foot">
           <button class="btn" type="submit">{{ icon('message') }}<span>ثبت درخواست</span>{{ icon('arrow-left') }}</button>
-          <small>این فرم سفارش قطعی یا پرداخت نیست؛ پیام برای فروشنده ثبت می‌شود.</small>
+          <small>حداقل یکی از راه‌های تماس (اینستاگرام، شماره تماس یا ایمیل) را وارد کنید. این فرم سفارش قطعی یا پرداخت نیست؛ پیام برای فروشنده ثبت می‌شود.</small>
         </div>
       </form>
       {% endif %}

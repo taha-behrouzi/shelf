@@ -148,6 +148,7 @@ SELLER_NOTICES = {
     "image_reordered": "ترتیب تصاویر محصول به‌روزرسانی شد.",
     "subscription_requested": "درخواست اشتراک ثبت شد و در انتظار بررسی مدیریت است.",
     "subscription_cancelled": "درخواست در انتظار اشتراک لغو شد.",
+    "inquiry_updated": "وضعیت درخواست ذخیره شد و یادداشت شما نیز به‌روزرسانی شد.",
 }
 AUDIT_LABELS = {
     "subscription.changed": "تغییر پلن اشتراک",
@@ -183,6 +184,10 @@ PHONE_RE = re.compile(r"^[0-9+\-\s()]{3,30}$")
 EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
 HANDLE_RE = re.compile(r"^[a-z0-9._]{2,60}$")
 TELEGRAM_RE = re.compile(r"^[a-z0-9_]{2,60}$")
+INQUIRY_PHONE_RE = re.compile(r"^\+?[0-9()\-\s]{6,29}$")
+INQUIRY_HANDLE_RE = re.compile(r"^[a-z0-9._]{2,30}$")
+INQUIRY_NAME_CONTROL_RE = re.compile(r"[\x00-\x1f\x7f]")
+INQUIRY_MESSAGE_CONTROL_RE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
 PRODUCT_STATUS_LABELS = {
     "draft": "پیش‌نویس",
     "published": "منتشرشده",
@@ -263,6 +268,95 @@ def normalize_contact(phone: str, email: str, instagram: str, telegram: str, web
         telegram_value or None,
         website_value or None,
     )
+
+
+def normalize_inquiry_phone(raw: str) -> str | None:
+    raw_value = normalize_digits(raw).strip()
+    if len(raw) > 200 or any(ord(ch) < 32 or ord(ch) == 127 for ch in raw_value):
+        raise ValueError("شماره تماس واردشده معتبر نیست.")
+    value = re.sub(r"\s+", " ", raw_value)
+    if not value:
+        return None
+    if (
+        len(value) > 20 or not INQUIRY_PHONE_RE.fullmatch(value)
+        or value.count("+") > 1 or ("+" in value and not value.startswith("+"))
+        or not value[-1].isdigit()
+        or not (value[0].isdigit() or value[0] == "(" or value.startswith("+"))
+    ):
+        raise ValueError("شماره تماس واردشده معتبر نیست.")
+    depth = 0
+    for ch in value:
+        if ch == "(":
+            depth += 1
+        elif ch == ")":
+            depth -= 1
+            if depth < 0:
+                raise ValueError("شماره تماس واردشده معتبر نیست.")
+    digits = sum(ch in "0123456789" for ch in value)
+    if depth != 0 or not 7 <= digits <= 15:
+        raise ValueError("شماره تماس واردشده معتبر نیست.")
+    return value
+
+
+def normalize_inquiry_email(raw: str) -> str | None:
+    value = raw.strip().lower()
+    if not value:
+        return None
+    if (
+        len(value) > 254 or any(ord(ch) < 33 or ord(ch) == 127 for ch in value)
+        or not EMAIL_RE.fullmatch(value)
+    ):
+        raise ValueError("ایمیل واردشده معتبر نیست.")
+    local, _, domain = value.partition("@")
+    if (
+        local.startswith(".") or local.endswith(".") or ".." in local
+        or domain.startswith(".") or domain.endswith(".") or ".." in domain
+        or any(label.startswith("-") or label.endswith("-") for label in domain.split("."))
+    ):
+        raise ValueError("ایمیل واردشده معتبر نیست.")
+    return value
+
+
+def normalize_inquiry_instagram(raw: str) -> str | None:
+    value = normalize_digits(raw).strip()
+    if not value:
+        return None
+    if len(value) > 61:
+        raise ValueError("شناسه اینستاگرام واردشده معتبر نیست.")
+    if value.startswith("@"):
+        value = value[1:]
+    value = value.lower()
+    if (
+        not INQUIRY_HANDLE_RE.fullmatch(value)
+        or value.startswith(".") or value.endswith(".") or ".." in value
+    ):
+        raise ValueError("شناسه اینستاگرام واردشده معتبر نیست.")
+    return value
+
+
+def validate_inquiry(
+    name: str, instagram: str, phone: str, email: str, message: str,
+) -> tuple[str, str | None, str | None, str | None, str]:
+    name_value = name.strip()
+    if (
+        len(name) > 120 or not 2 <= len(name_value) <= 120
+        or INQUIRY_NAME_CONTROL_RE.search(name_value)
+    ):
+        raise ValueError("نام شما باید بین ۲ تا ۱۲۰ کاراکتر باشد.")
+    message_value = message.replace("\r\n", "\n").replace("\r", "\n").strip()
+    if (
+        len(message) > 2000 or not 1 <= len(message_value) <= 2000
+        or INQUIRY_MESSAGE_CONTROL_RE.search(message_value)
+    ):
+        raise ValueError("پیام شما باید بین ۱ تا ۲۰۰۰ کاراکتر باشد.")
+    phone_value = normalize_inquiry_phone(phone)
+    email_value = normalize_inquiry_email(email)
+    instagram_value = normalize_inquiry_instagram(instagram)
+    if not (phone_value or email_value or instagram_value):
+        raise ValueError(
+            "برای دریافت پاسخ، حداقل یکی از راه‌های تماس (اینستاگرام، شماره تماس یا ایمیل) را وارد کنید."
+        )
+    return name_value, instagram_value, phone_value, email_value, message_value
 
 
 def admin_next(raw: str, fallback: str = "/admin") -> str:
@@ -1053,8 +1147,8 @@ def save_image(upload: UploadFile):
     raise OSError("امکان ذخیره فایل تصویر وجود ندارد.")
 
 
-def page(request, name, **kw):
-    return templates.TemplateResponse(request, name, ctx(request, **kw))
+def page(request, name, *, status_code: int = 200, **kw):
+    return templates.TemplateResponse(request, name, ctx(request, **kw), status_code=status_code)
 
 
 @app.get("/healthz")
@@ -2416,7 +2510,10 @@ def product_image_move(
 
 
 @app.get("/seller/inquiries")
-def inbox(request: Request, status: str = "", user: User = Depends(require_onboarded_seller), db: Session = Depends(get_db)):
+def inbox(
+    request: Request, status: str = "", ok: str = "",
+    user: User = Depends(require_onboarded_seller), db: Session = Depends(get_db),
+):
     if user.role != "seller":
         raise HTTPException(404)
     store = owner_store(db, user)
@@ -2424,7 +2521,10 @@ def inbox(request: Request, status: str = "", user: User = Depends(require_onboa
     if status in {"new", "answered", "resolved"}:
         q = q.where(Inquiry.status == status)
     items = db.scalars(q.order_by(Inquiry.created_at.desc())).all()
-    return page(request, "seller/inquiries.html", items=items, status=status)
+    return page(
+        request, "seller/inquiries.html", items=items, status=status,
+        notice=SELLER_NOTICES.get(ok),
+    )
 
 
 @app.post("/seller/inquiries/{inquiry_id}")
@@ -2444,7 +2544,7 @@ def inquiry_update(
     item.status = status
     item.seller_note = seller_note.strip() or None
     db.commit()
-    return RedirectResponse("/seller/inquiries", 303)
+    return RedirectResponse("/seller/inquiries?ok=inquiry_updated", 303)
 
 
 @app.get("/catalog")
@@ -3396,8 +3496,7 @@ def admin_password(
     return RedirectResponse("/admin/account?ok=password", 303)
 
 
-@app.get("/{slug}/p/{product_id}")
-def product_public(request: Request, slug: str, product_id: int = Path(ge=1, le=DB_ID_MAX), db: Session = Depends(get_db)):
+def load_public_product(db: Session, slug: str, product_id: int) -> tuple[Store, Product]:
     store = db.scalar(select(Store).join(User, User.id == Store.owner_user_id).where(
         Store.slug == slug, *public_store_filters(),
     ))
@@ -3410,6 +3509,14 @@ def product_public(request: Request, slug: str, product_id: int = Path(ge=1, le=
     )
     if not p:
         raise HTTPException(404)
+    return store, p
+
+
+def render_public_product(
+    request: Request, db: Session, store: Store, p: Product, *,
+    inquiry_error: str | None = None, inquiry_form: dict[str, str] | None = None,
+    status_code: int = 200,
+):
     related_products = db.scalars(
         select(Product).join(Store, Store.id == Product.store_id)
         .join(User, User.id == Store.owner_user_id)
@@ -3430,7 +3537,9 @@ def product_public(request: Request, slug: str, product_id: int = Path(ge=1, le=
         f"{p.title} در فروشگاه {store.name}؛ قیمت {format_toman(p.price_toman)} ({availability_label})."
     )
     return page(
-        request, "public/product.html", store=store, product=p, related_products=related_products,
+        request, "public/product.html", status_code=status_code,
+        store=store, product=p, related_products=related_products,
+        inquiry_error=inquiry_error, inquiry_form=inquiry_form or {},
         seo=page_seo(
             title=f"{p.title} | {store.name} | شلف",
             description=p.description.strip() or fallback_description,
@@ -3442,45 +3551,42 @@ def product_public(request: Request, slug: str, product_id: int = Path(ge=1, le=
     )
 
 
+@app.get("/{slug}/p/{product_id}")
+def product_public(request: Request, slug: str, product_id: int = Path(ge=1, le=DB_ID_MAX), db: Session = Depends(get_db)):
+    store, p = load_public_product(db, slug, product_id)
+    return render_public_product(request, db, store, p)
+
+
 @app.post("/{slug}/p/{product_id}/inquire")
 def inquire(
-    request: Request, slug: str, product_id: int = Path(ge=1, le=DB_ID_MAX), name: str = Form(...),
+    request: Request, slug: str, product_id: int = Path(ge=1, le=DB_ID_MAX), name: str = Form(""),
     instagram: str = Form(""), phone: str = Form(""), email: str = Form(""),
-    message: str = Form(...), website: str = Form(""), csrf: str = Form(...),
+    message: str = Form(""), website: str = Form(""), csrf: str = Form(...),
     db: Session = Depends(get_db),
 ):
     check_anon_csrf(request, csrf)
     if website.strip():
         raise HTTPException(403, "درخواست نامعتبر است.")
     enforce_rate_limit(db, request, "inquiry", 20, 900)
-    store = db.scalar(select(Store).join(User, User.id == Store.owner_user_id).where(
-        Store.slug == slug, *public_store_filters(),
-    ))
-    if not store:
-        raise HTTPException(404)
-    p = db.scalar(
-        select(Product).where(
-            Product.id == product_id, Product.store_id == store.id, *public_product_filters()
+    store, p = load_public_product(db, slug, product_id)
+    form = {
+        "name": name[:120], "instagram": instagram[:60], "phone": phone[:20],
+        "email": email[:254], "message": message[:2000],
+    }
+    try:
+        name_value, instagram_value, phone_value, email_value, message_value = validate_inquiry(
+            name, instagram, phone, email, message
         )
-    )
-    if not p:
-        raise HTTPException(404)
-    email_value = email.strip()
-    instagram_value = instagram.strip().removeprefix("@").lower()
-    phone_value = normalize_digits(phone).strip()
-    if (
-        len(name.strip()) < 2 or len(name) > 120 or len(message.strip()) < 1 or len(message) > 2000
-        or len(instagram_value) > 60 or len(phone_value) > 20 or len(email_value) > 254
-        or (email_value and not re.fullmatch(r"[^@\s]+@[^@\s]+\.[^@\s]+", email_value))
-        or (not instagram_value and not phone_value)
-    ):
-        raise HTTPException(400, "اطلاعات فرم معتبر نیست.")
+    except ValueError as exc:
+        return render_public_product(
+            request, db, store, p, inquiry_error=str(exc), inquiry_form=form, status_code=400,
+        )
     item = Inquiry(
         store_id=store.id, product_id=p.id, product_title_snapshot=p.title,
-        product_price_snapshot_toman=p.price_toman, customer_name=name.strip(),
-        customer_instagram=instagram_value or None,
-        customer_phone=phone_value or None, customer_email=email_value or None,
-        message=message.strip(), status="new",
+        product_price_snapshot_toman=p.price_toman, customer_name=name_value,
+        customer_instagram=instagram_value,
+        customer_phone=phone_value, customer_email=email_value,
+        message=message_value, status="new",
     )
     db.add(item)
     db.commit()

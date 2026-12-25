@@ -4790,3 +4790,161 @@ def test_catalog_sorting_availability_and_related_products_visibility(client):
     assert unavailable.text.index("Other Store Same Category 2") < unavailable.text.index(
         "Same Store Other Category"
     )
+
+
+def test_inquiry_contact_validation_rejects_invalid_and_preserves_form(client):
+    assert signup(client, handle="inquiryseller", store="Inquiry Store").status_code == 303
+    assert onboard(client, slug="inquiry-store", name="Inquiry Store").status_code == 303
+    assert create_product(client, title="Inquiry Product", sku="INQ-1").status_code == 303
+    with SessionLocal() as db:
+        product_id = db.scalar(select(Product.id).where(Product.sku == "INQ-1"))
+        assert product_id is not None
+    path = f"/inquiry-store/p/{product_id}"
+    invalid_cases = [
+        ({"name": "A"}, "نام شما"),
+        ({"name": "   "}, "نام شما"),
+        ({"name": "x" * 121}, "نام شما"),
+        ({"message": "   "}, "پیام شما"),
+        ({"message": "x" * 2001}, "پیام شما"),
+        ({"phone": "abc"}, "شماره تماس"),
+        ({"phone": "12345"}, "شماره تماس"),
+        ({"phone": "1234567890123456"}, "شماره تماس"),
+        ({"phone": "0912)3456789"}, "شماره تماس"),
+        ({"email": "bad-email"}, "ایمیل"),
+        ({"email": "a@b"}, "ایمیل"),
+        ({"email": "x" * 250 + "@a.com"}, "ایمیل"),
+        ({"instagram": "bad handle!"}, "اینستاگرام"),
+        ({"instagram": "@"}, "اینستاگرام"),
+        ({"instagram": "a" * 31}, "اینستاگرام"),
+        ({"instagram": "bad..handle"}, "اینستاگرام"),
+        ({"instagram": "bad."}, "اینستاگرام"),
+        ({"instagram": "", "phone": "", "email": ""}, "راه‌های تماس"),
+    ]
+    with client.__class__(client.app, base_url=ORIGIN) as guest:
+        page = guest.get(path)
+        assert page.status_code == 200
+        token = csrf_from(page.text)
+        base = {
+            "name": "Customer", "instagram": "", "phone": "09120000000", "email": "",
+            "message": "Hello", "website": "", "csrf": token,
+        }
+        for patch, expected in invalid_cases:
+            r = guest.post(
+                f"{path}/inquire", data={**base, **patch}, headers=headers(),
+                follow_redirects=False,
+            )
+            assert r.status_code == 400, patch
+            assert expected in r.text and 'role="alert"' in r.text, patch
+            assert "name=\"name\"" in r.text and "name=\"message\"" in r.text
+        xss = guest.post(
+            f"{path}/inquire",
+            data={
+                **base, "name": "Ali <b>X</b>", "email": "bad-email",
+                "message": "<script>alert(1)</script>",
+            },
+            headers=headers(), follow_redirects=False,
+        )
+        assert xss.status_code == 400
+        assert "value=\"Ali &lt;b&gt;X&lt;/b&gt;\"" in xss.text
+        assert "&lt;script&gt;alert(1)&lt;/script&gt;" in xss.text
+        assert "<script>alert(1)</script>" not in xss.text and "<b>X</b>" not in xss.text
+    with SessionLocal() as db:
+        assert db.scalar(select(func.count(Inquiry.id))) == 0
+
+
+def test_inquiry_accepts_contact_methods_and_shows_success_notices(client):
+    assert signup(client, handle="inquiryseller2", store="Inquiry Store 2").status_code == 303
+    assert onboard(client, slug="inquiry-store-2", name="Inquiry Store 2").status_code == 303
+    assert create_product(client, title="Inquiry Product 2", sku="INQ-2").status_code == 303
+    with SessionLocal() as db:
+        product_id = db.scalar(select(Product.id).where(Product.sku == "INQ-2"))
+        assert product_id is not None
+    path = f"/inquiry-store-2/p/{product_id}"
+    with client.__class__(client.app, base_url=ORIGIN) as guest:
+        page = guest.get(path)
+        token = csrf_from(page.text)
+        r = guest.post(
+            f"{path}/inquire",
+            data={
+                "name": "Email Buyer", "instagram": "", "phone": "",
+                "email": "Buyer@Example.COM", "message": "Email contact only",
+                "website": "", "csrf": token,
+            },
+            headers=headers(), follow_redirects=False,
+        )
+        assert r.status_code == 303
+        assert r.headers["location"] == f"{path}?sent=1"
+        success_page = guest.get(r.headers["location"])
+        assert success_page.status_code == 200
+        assert 'class="success"' in success_page.text
+        assert "درخواست شما ثبت شد. فروشنده از طریق اطلاعات تماس واردشده با شما ارتباط می‌گیرد." in success_page.text
+        for query in ("", "?sent=0", "?sent=true", "?sent=2"):
+            assert "درخواست شما ثبت شد" not in guest.get(f"{path}{query}").text
+
+        r = guest.post(
+            f"{path}/inquire",
+            data={
+                "name": "Phone Buyer", "instagram": "@My_Shop.1",
+                "phone": "۰۹۱۲ ۷۶۵ ۴۳۲۱", "email": "",
+                "message": "Phone contact", "website": "", "csrf": token,
+            },
+            headers=headers(), follow_redirects=False,
+        )
+        assert r.status_code == 303
+        r = guest.post(
+            f"{path}/inquire",
+            data={
+                "name": "Insta Buyer", "instagram": "OnlyInsta", "phone": "",
+                "email": "", "message": "Instagram contact", "website": "", "csrf": token,
+            },
+            headers=headers(), follow_redirects=False,
+        )
+        assert r.status_code == 303
+        r = guest.post(
+            f"{path}/inquire",
+            data={
+                "name": "<script>alert(1)</script>", "instagram": "xssbuyer", "phone": "",
+                "email": "", "message": "<img src=x onerror=alert(1)>", "website": "",
+                "csrf": token,
+            },
+            headers=headers(), follow_redirects=False,
+        )
+        assert r.status_code == 303
+    with SessionLocal() as db:
+        inquiries = db.scalars(select(Inquiry).order_by(Inquiry.id)).all()
+        assert len(inquiries) == 4
+        email_only, phone_one, insta_only, xss_one = inquiries
+        assert email_only.customer_email == "buyer@example.com"
+        assert email_only.customer_phone is None and email_only.customer_instagram is None
+        assert phone_one.customer_phone == "0912 765 4321"
+        assert phone_one.customer_instagram == "my_shop.1"
+        assert phone_one.customer_email is None
+        assert insta_only.customer_instagram == "onlyinsta"
+        assert xss_one.customer_name == "<script>alert(1)</script>"
+        first_id = email_only.id
+
+    preview = client.get(f"/seller/store/preview/p/{product_id}?sent=1")
+    assert preview.status_code == 200 and "preview-banner" in preview.text
+    assert "درخواست شما ثبت شد" not in preview.text
+
+    inbox = client.get("/seller/inquiries")
+    assert inbox.status_code == 200
+    assert "Email Buyer" in inbox.text and "Phone Buyer" in inbox.text
+    assert "0912 765 4321" in inbox.text and "۰۹۱۲ ۷۶۵ ۴۳۲۱" not in inbox.text
+    assert "&lt;script&gt;alert(1)&lt;/script&gt;" in inbox.text
+    assert "<script>alert(1)</script>" not in inbox.text
+    assert "&lt;img src=x onerror=alert(1)&gt;" in inbox.text
+    auth_token = csrf_from(inbox.text)
+    r = client.post(
+        f"/seller/inquiries/{first_id}",
+        data={"status": "answered", "seller_note": "پیگیری شد", "csrf": auth_token},
+        headers=headers(), follow_redirects=False,
+    )
+    assert r.status_code == 303
+    assert r.headers["location"] == "/seller/inquiries?ok=inquiry_updated"
+    updated = client.get(r.headers["location"])
+    assert updated.status_code == 200
+    assert "وضعیت درخواست ذخیره شد و یادداشت شما نیز به‌روزرسانی شد." in updated.text
+    assert "پاسخ‌داده‌شده" in updated.text
+    unknown = client.get("/seller/inquiries?ok=unknown")
+    assert "وضعیت درخواست ذخیره شد" not in unknown.text
