@@ -21,6 +21,66 @@ def _add_constraint(table, name, condition):
 
 
 def upgrade():
+    # Earlier releases could store short signup slugs, duplicate SKUs, or
+    # duplicate active subscriptions before these invariants were enforced.
+    # Normalize such rows before adding the constraints and partial indexes.
+    op.execute(
+        """
+        DO $$
+        DECLARE
+            store_row RECORD;
+            base_slug TEXT;
+            candidate TEXT;
+            suffix INTEGER;
+        BEGIN
+            FOR store_row IN
+                SELECT id, slug FROM stores WHERE length(slug) < 3 ORDER BY id
+            LOOP
+                base_slug := COALESCE(NULLIF(store_row.slug, ''), 'store');
+                candidate := base_slug || '-store';
+                suffix := 2;
+                WHILE EXISTS (
+                    SELECT 1 FROM stores
+                    WHERE slug = candidate AND id <> store_row.id
+                ) LOOP
+                    candidate := base_slug || '-store-' || suffix;
+                    suffix := suffix + 1;
+                END LOOP;
+                UPDATE stores SET slug = candidate WHERE id = store_row.id;
+            END LOOP;
+        END $$;
+        """
+    )
+    op.execute(
+        """
+        WITH ranked AS (
+            SELECT id, row_number() OVER (
+                PARTITION BY store_id, lower(sku) ORDER BY id
+            ) AS position
+            FROM products
+            WHERE sku IS NOT NULL
+        )
+        UPDATE products p
+        SET sku = NULL
+        FROM ranked r
+        WHERE p.id = r.id AND r.position > 1;
+        """
+    )
+    op.execute(
+        """
+        WITH ranked AS (
+            SELECT id, row_number() OVER (
+                PARTITION BY store_id ORDER BY id DESC
+            ) AS position
+            FROM subscriptions
+            WHERE status = 'active'
+        )
+        UPDATE subscriptions s
+        SET status = 'expired'
+        FROM ranked r
+        WHERE s.id = r.id AND r.position > 1;
+        """
+    )
     op.execute(
         """
         CREATE TABLE IF NOT EXISTS rate_limit_buckets (
@@ -43,6 +103,7 @@ def upgrade():
     _add_constraint("users", "ck_users_role", "role IN ('seller','admin')")
     _add_constraint("stores", "ck_stores_slug_len", "length(slug) >= 3")
     _add_constraint("products", "ck_products_price_positive", "price_toman > 0")
+    op.execute("ALTER TABLE products DROP CONSTRAINT IF EXISTS products_price_toman_check;")
     _add_constraint("inquiries", "ck_inquiries_status", "status IN ('new','answered','resolved')")
     _add_constraint("subscriptions", "ck_subscriptions_plan", "plan IN ('free','pro')")
     _add_constraint("subscriptions", "ck_subscriptions_status", "status IN ('active','expired','cancelled')")
