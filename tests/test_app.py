@@ -4948,3 +4948,461 @@ def test_inquiry_accepts_contact_methods_and_shows_success_notices(client):
     assert "پاسخ‌داده‌شده" in updated.text
     unknown = client.get("/seller/inquiries?ok=unknown")
     assert "وضعیت درخواست ذخیره شد" not in unknown.text
+
+
+def test_inquiry_validation_boundaries_missing_fields_and_normalization(client):
+    assert signup(client, handle="edgeinquiryseller", store="Edge Inquiry Store").status_code == 303
+    assert onboard(client, slug="edge-inquiry-store", name="Edge Inquiry Store").status_code == 303
+    assert create_product(client, title="Edge Inquiry Product", sku="EDGE-INQ").status_code == 303
+    with SessionLocal() as db:
+        product_id = db.scalar(select(Product.id).where(Product.sku == "EDGE-INQ"))
+        assert product_id is not None
+    path = f"/edge-inquiry-store/p/{product_id}"
+
+    with client.__class__(client.app, base_url=ORIGIN) as guest:
+        page = guest.get(path)
+        assert page.status_code == 200
+        token = csrf_from(page.text)
+
+        # Missing name/message fields render a localized 400 page instead of a 422 JSON body.
+        missing = guest.post(
+            f"{path}/inquire",
+            data={"phone": "09120000000", "csrf": token, "website": ""},
+            headers=headers(), follow_redirects=False,
+        )
+        assert missing.status_code == 400
+        assert missing.headers["content-type"].startswith("text/html")
+        assert 'role="alert"' in missing.text and 'id="inquiry-error"' in missing.text
+        assert 'aria-describedby="inquiry-error"' in missing.text
+        assert "نام شما باید بین ۲ تا ۱۲۰ کاراکتر باشد." in missing.text
+        assert re.search(r'name="name"[^>]*value=""', missing.text)
+        assert 'name="message"' in missing.text
+
+        missing_message = guest.post(
+            f"{path}/inquire",
+            data={"name": "Ali", "phone": "09120000000", "csrf": token, "website": ""},
+            headers=headers(), follow_redirects=False,
+        )
+        assert missing_message.status_code == 400
+        assert missing_message.headers["content-type"].startswith("text/html")
+        assert "پیام شما باید بین ۱ تا ۲۰۰۰ کاراکتر باشد." in missing_message.text
+        assert re.search(r'name="name"[^>]*value="Ali"', missing_message.text)
+
+        def submit(data):
+            return guest.post(
+                f"{path}/inquire",
+                data={**data, "csrf": token, "website": ""},
+                headers=headers(), follow_redirects=False,
+            )
+
+        arabic_phone_message = "  ?  "
+        r = submit({
+            "name": "  سا  ", "instagram": "@١٢٣shop", "phone": "٠٩١٢(٣٤٥)٦٧٨٩",
+            "email": "", "message": arabic_phone_message,
+        })
+        assert r.status_code == 303 and r.headers["location"] == f"{path}?sent=1"
+
+        max_phone = "+98 (912) 765-4321"
+        max_email = (
+            "a" * 64 + "@" + "b" * 63 + "." + "c" * 63 + "." + "d" * 57 + ".com"
+        )
+        assert len(max_email) == 254
+        max_message = "A" * 10 + "\r\n" + "B" * 10 + "\r\n" + "C" * 1976
+        assert len(max_message) == 2000
+        r = submit({
+            "name": "N" * 120, "instagram": "@My_Shop.1", "phone": max_phone,
+            "email": "  Buyer.Name+tag@Sub.Example.COM  ", "message": max_message,
+        })
+        assert r.status_code == 303 and r.headers["location"] == f"{path}?sent=1"
+
+        for name, contacts, message in (
+            ("Seven", {"phone": "12-34-567"}, "Seven digit phone"),
+            ("Insta", {"instagram": "@" + "a" * 30}, "Thirty character handle"),
+            ("Email", {"email": max_email}, "Maximum length email"),
+        ):
+            r = submit({
+                "name": name, "instagram": contacts.get("instagram", ""),
+                "phone": contacts.get("phone", ""), "email": contacts.get("email", ""),
+                "message": message,
+            })
+            assert r.status_code == 303 and r.headers["location"] == f"{path}?sent=1", name
+
+        success_page = guest.get(f"{path}?sent=1")
+        assert success_page.status_code == 200 and "درخواست شما ثبت شد" in success_page.text
+
+        base = {
+            "name": "Customer", "instagram": "", "phone": "09120000000",
+            "email": "", "message": "Hello",
+        }
+        invalid_cases = [
+            ({"name": "A\nB"}, "نام شما"),
+            ({"message": "Hello\x0bWorld"}, "پیام شما"),
+            ({"phone": "123456"}, "شماره تماس"),
+            ({"phone": "98+1234567"}, "شماره تماس"),
+            ({"phone": "091234567-"}, "شماره تماس"),
+            ({"phone": "(091234567"}, "شماره تماس"),
+            ({"email": "a..b@example.com"}, "ایمیل"),
+            ({"email": "a@-example.com"}, "ایمیل"),
+            ({"email": "a b@example.com"}, "ایمیل"),
+            ({"instagram": "@.bad"}, "اینستاگرام"),
+        ]
+        for patch, expected in invalid_cases:
+            r = submit({**base, **patch})
+            assert r.status_code == 400, patch
+            assert r.headers["content-type"].startswith("text/html"), patch
+            assert expected in r.text and 'role="alert"' in r.text, patch
+
+        preserved = submit({
+            "name": '  <b>Ali "A"</b>  ',
+            "instagram": '@Bad "Handle"!',
+            "phone": "0912 (345) 6789",
+            "email": 'bad"mail',
+            "message": '  <script>alert("x")</script>\nخط دوم  ',
+        })
+        assert preserved.status_code == 400
+        assert "ایمیل واردشده معتبر نیست." in preserved.text
+        assert 'value="  &lt;b&gt;Ali &#34;A&#34;&lt;/b&gt;  "' in preserved.text
+        assert 'value="@Bad &#34;Handle&#34;!"' in preserved.text
+        assert 'value="0912 (345) 6789"' in preserved.text
+        assert 'value="bad&#34;mail"' in preserved.text
+        assert '&lt;script&gt;alert(&#34;x&#34;)&lt;/script&gt;\nخط دوم' in preserved.text
+        assert "<b>Ali" not in preserved.text and '<script>alert("x")' not in preserved.text
+
+    with SessionLocal() as db:
+        rows = db.scalars(select(Inquiry).order_by(Inquiry.id)).all()
+        assert len(rows) == 5
+        arabic, maximum, seven, insta, email = rows
+        assert arabic.customer_name == "سا"
+        assert arabic.customer_instagram == "123shop"
+        assert arabic.customer_phone == "0912(345)6789"
+        assert arabic.customer_email is None
+        assert arabic.message == "?"
+        assert maximum.customer_name == "N" * 120
+        assert maximum.customer_instagram == "my_shop.1"
+        assert maximum.customer_phone == max_phone
+        assert maximum.customer_email == "buyer.name+tag@sub.example.com"
+        assert maximum.message == "A" * 10 + "\n" + "B" * 10 + "\n" + "C" * 1976
+        assert len(maximum.message) == 1998
+        assert seven.customer_phone == "12-34-567"
+        assert seven.customer_instagram is None and seven.customer_email is None
+        assert insta.customer_instagram == "a" * 30
+        assert insta.customer_phone is None and insta.customer_email is None
+        assert email.customer_email == max_email
+        assert email.customer_phone is None and email.customer_instagram is None
+        for row in rows:
+            assert row.product_id == product_id
+            assert row.product_title_snapshot == "Edge Inquiry Product"
+            assert row.product_price_snapshot_toman == 120000
+            assert row.status == "new"
+
+
+def test_inquiry_security_rate_limit_and_seller_update_guards(client):
+    assert signup(client, handle="inquiryguard", store="Inquiry Guard Store").status_code == 303
+    assert onboard(client, slug="inquiry-guard-store", name="Inquiry Guard Store").status_code == 303
+    assert create_product(client, title="Inquiry Guard Product", sku="GUARD-INQ").status_code == 303
+    with SessionLocal() as db:
+        product_id = db.scalar(select(Product.id).where(Product.sku == "GUARD-INQ"))
+        assert product_id is not None
+    path = f"/inquiry-guard-store/p/{product_id}"
+    payload = {
+        "name": "Security Customer", "instagram": "", "phone": "09120000000",
+        "email": "", "message": "Security check", "website": "",
+    }
+
+    with client.__class__(client.app, base_url=ORIGIN) as guest:
+        page = guest.get(path)
+        assert page.status_code == 200
+        token = csrf_from(page.text)
+        assert guest.post(
+            f"{path}/inquire", data={**payload, "csrf": "invalid-csrf"},
+            headers=headers(), follow_redirects=False,
+        ).status_code == 403
+        assert guest.post(
+            f"{path}/inquire", data={**payload, "csrf": token},
+            headers=headers("http://evil.example"), follow_redirects=False,
+        ).status_code == 403
+        assert guest.post(
+            f"{path}/inquire", data={**payload, "csrf": token, "website": "spam"},
+            headers=headers(), follow_redirects=False,
+        ).status_code == 403
+        with SessionLocal() as db:
+            assert db.scalar(select(func.count(Inquiry.id))) == 0
+
+        # Validation errors consume the inquiry rate limit before rendering.
+        invalid = guest.post(
+            f"{path}/inquire", data={**payload, "name": "A", "csrf": token},
+            headers=headers(), follow_redirects=False,
+        )
+        assert invalid.status_code == 400
+        with SessionLocal() as db:
+            bucket = db.scalar(select(RateLimitBucket).where(RateLimitBucket.key.like("inquiry:%")))
+            assert bucket is not None
+            bucket.count = 20
+            db.commit()
+        limited = guest.post(
+            f"{path}/inquire", data={**payload, "csrf": token},
+            headers=headers(), follow_redirects=False,
+        )
+        assert limited.status_code == 429
+        assert limited.headers["retry-after"] == "900"
+        assert "تعداد درخواست‌ها بیش از حد مجاز است" in limited.text
+        with SessionLocal() as db:
+            assert db.scalar(select(func.count(Inquiry.id))) == 0
+
+    with TestClient(client.app, base_url=ORIGIN, client=("203.0.113.10", 50000)) as other_ip:
+        page = other_ip.get(path)
+        assert page.status_code == 200
+        token = csrf_from(page.text)
+        for name, phone, message in (
+            ("First Customer", "09120000001", "First inquiry"),
+            ("Second Customer", "09120000002", "Second inquiry"),
+        ):
+            r = other_ip.post(
+                f"{path}/inquire",
+                data={
+                    "name": name, "instagram": "", "phone": phone, "email": "",
+                    "message": message, "website": "", "csrf": token,
+                },
+                headers=headers(), follow_redirects=False,
+            )
+            assert r.status_code == 303 and r.headers["location"] == f"{path}?sent=1"
+
+    with SessionLocal() as db:
+        rows = db.scalars(select(Inquiry).order_by(Inquiry.id)).all()
+        assert [row.customer_name for row in rows] == ["First Customer", "Second Customer"]
+        first_id, second_id = rows[0].id, rows[1].id
+        buckets = {b.key: b.count for b in db.scalars(select(RateLimitBucket)).all()}
+        assert buckets["inquiry:203.0.113.10"] == 2
+        assert any(key.startswith("inquiry:") and count == 21 for key, count in buckets.items())
+
+    inbox = client.get("/seller/inquiries")
+    assert inbox.status_code == 200
+    assert "First Customer" in inbox.text and "Second Customer" in inbox.text
+    auth_token = csrf_from(inbox.text)
+
+    assert client.post(
+        f"/seller/inquiries/{first_id}",
+        data={"status": "answered", "seller_note": "x", "csrf": "bad"},
+        headers=headers(), follow_redirects=False,
+    ).status_code == 403
+    assert client.post(
+        f"/seller/inquiries/{first_id}",
+        data={"status": "answered", "seller_note": "x", "csrf": auth_token},
+        headers=headers("http://evil.example"), follow_redirects=False,
+    ).status_code == 403
+    for data in (
+        {"status": "bogus", "seller_note": "Should not save"},
+        {"status": "answered", "seller_note": "x" * 2001},
+    ):
+        r = client.post(
+            f"/seller/inquiries/{first_id}",
+            data={**data, "csrf": auth_token}, headers=headers(), follow_redirects=False,
+        )
+        assert r.status_code == 400
+
+    with client.__class__(client.app, base_url=ORIGIN) as other_seller:
+        assert signup(other_seller, handle="inquiryother", store="Inquiry Other Store").status_code == 303
+        assert onboard(other_seller, slug="inquiry-other-store", name="Inquiry Other Store").status_code == 303
+        other_token = csrf_from(other_seller.get("/seller/inquiries").text)
+        r = other_seller.post(
+            f"/seller/inquiries/{first_id}",
+            data={"status": "resolved", "seller_note": "Cross tenant", "csrf": other_token},
+            headers=headers(), follow_redirects=False,
+        )
+        assert r.status_code == 400
+
+    with SessionLocal() as db:
+        unchanged = db.get(Inquiry, first_id)
+        assert unchanged is not None
+        assert unchanged.status == "new" and unchanged.seller_note is None
+
+    r = client.post(
+        f"/seller/inquiries/{first_id}",
+        data={"status": "answered", "seller_note": "  <b>پیگیری</b>  ", "csrf": auth_token},
+        headers=headers(), follow_redirects=False,
+    )
+    assert r.status_code == 303 and r.headers["location"] == "/seller/inquiries?ok=inquiry_updated"
+    with SessionLocal() as db:
+        updated_row = db.get(Inquiry, first_id)
+        assert updated_row is not None
+        assert updated_row.status == "answered"
+        assert updated_row.seller_note == "<b>پیگیری</b>"
+    updated = client.get(r.headers["location"])
+    assert updated.status_code == 200
+    assert "وضعیت درخواست ذخیره شد و یادداشت شما نیز به‌روزرسانی شد." in updated.text
+    assert "&lt;b&gt;پیگیری&lt;/b&gt;" in updated.text and "<b>پیگیری</b>" not in updated.text
+
+    answered = client.get("/seller/inquiries?status=answered")
+    assert answered.status_code == 200
+    assert "First Customer" in answered.text and "Second Customer" not in answered.text
+    new_only = client.get("/seller/inquiries?status=new")
+    assert new_only.status_code == 200
+    assert "Second Customer" in new_only.text and "First Customer" not in new_only.text
+    assert "درخواستی وجود ندارد." in client.get("/seller/inquiries?status=resolved").text
+    invalid_filter = client.get("/seller/inquiries?status=bogus")
+    assert invalid_filter.status_code == 200
+    assert "First Customer" in invalid_filter.text and "Second Customer" in invalid_filter.text
+
+    r = client.post(
+        f"/seller/inquiries/{first_id}",
+        data={"status": "resolved", "seller_note": "   \t ", "csrf": auth_token},
+        headers=headers(), follow_redirects=False,
+    )
+    assert r.status_code == 303 and r.headers["location"] == "/seller/inquiries?ok=inquiry_updated"
+    with SessionLocal() as db:
+        resolved = db.get(Inquiry, first_id)
+        assert resolved is not None and resolved.status == "resolved" and resolved.seller_note is None
+    assert "Second Customer" in client.get(f"/seller/inquiries?status=new").text
+    assert "First Customer" not in client.get(f"/seller/inquiries?status=new").text
+
+
+def test_design_system_tokens_rtl_logical_css_and_accessibility_structure(client):
+    root = Path(__file__).resolve().parents[1]
+    css = (root / "app/static/style.css").read_text(encoding="utf-8")
+    for token in (
+        "--space-1:4px;", "--space-10:56px;", "--font-size-xs:10px;",
+        "--font-size-3xl:32px;", "--radius-sm:0;", "--radius-lg:0;",
+        "--shadow-1:4px 4px 0 var(--line);", "--shadow-7:10px 10px 0 var(--ink);",
+    ):
+        assert token in css, token
+    for logical_property in (
+        "inset-inline-start:", "inset-inline-end:", "padding-inline-start:",
+        "padding-inline-end:", "margin-inline-start:", "border-inline-end:",
+        "text-align:start",
+    ):
+        assert logical_property in css, logical_property
+    assert not re.search(r"(?:padding|margin|border)-(?:left|right)\s*:", css)
+    assert not re.search(r"(?:text-align|float)\s*:\s*(?:left|right)\b", css)
+    assert not re.search(
+        r"\.(?:ticker|wave|brand-word|mini-inquiries|confirm-section|product-tabs|manage-stock)(?![a-z0-9-])",
+        css,
+    )
+    assert not re.search(r"@keyframes\s+(?:marquee|wave)\b", css)
+    assert "@import" not in css and "url(" not in css
+    assert "http://" not in css and "https://" not in css
+
+    templates = sorted((root / "app/templates").rglob("*.html"))
+    assert templates
+    for template in templates:
+        markup = template.read_text(encoding="utf-8")
+        assert not re.search(r"<(?:script|style)\b", markup, re.I), template
+        assert not re.search(r"\sstyle\s*=", markup, re.I), template
+        for tag in re.finditer(r"<img\b[^>]*>", markup, re.I | re.S):
+            assert re.search(r'\balt="[^"]+"', tag.group(0)), (template, tag.group(0))
+        for tag in re.finditer(r"<th\b[^>]*>", markup, re.I | re.S):
+            assert re.search(r'\bscope="col"', tag.group(0)), (template, tag.group(0))
+
+    home = client.get("/")
+    assert home.status_code == 200
+    assert "ticker" not in home.text and "👋" not in home.text
+
+    assert signup(client, handle="designseller", store="Design Store").status_code == 303
+    assert onboard(client, slug="design-store", name="Design Store").status_code == 303
+    dashboard = client.get("/seller/dashboard")
+    assert dashboard.status_code == 200
+    assert "👋" not in dashboard.text and 'class="wave"' not in dashboard.text
+
+    subscription = client.get("/seller/subscription")
+    assert subscription.status_code == 200
+    meter = re.search(r'<progress class="meter subscription-meter"[^>]*>', subscription.text)
+    assert meter is not None
+    meter_tag = meter.group(0)
+    for attr in (
+        'max="10"', 'value="0"', 'aria-valuemin="0"',
+        'aria-valuemax="10"', 'aria-valuenow="0"',
+    ):
+        assert attr in meter_tag, attr
+
+    make_admin("designadmin@example.com")
+    admin = login_as(client.app, "designadmin@example.com", "AdminPassword123!")
+    try:
+        overview = admin.get("/admin")
+        assert overview.status_code == 200
+        admin_meter = re.search(r'<progress class="meter"[^>]*>', overview.text)
+        assert admin_meter is not None
+        admin_meter_tag = admin_meter.group(0)
+        for attr in (
+            'aria-valuemin="0"', 'aria-valuemax="1"', 'aria-valuenow="0"',
+        ):
+            assert attr in admin_meter_tag, attr
+        users = admin.get("/admin/users")
+        assert users.status_code == 200
+        assert '<th scope="col">کاربر</th>' in users.text
+        assert re.search(r'<table class="admin-table">\s*<thead>\s*<tr><th scope="col">', users.text)
+    finally:
+        admin.__exit__(None, None, None)
+
+
+def test_seo_social_image_fallbacks_and_long_meta_description(client):
+    assert signup(client, handle="seofallback", store="SEO Fallback Store").status_code == 303
+    assert onboard(client, slug="seo-fallback-store", name="SEO Fallback Store").status_code == 303
+    long_description = "Long description " + "d" * 300
+    with SessionLocal() as db:
+        store = db.scalar(select(Store).where(Store.slug == "seo-fallback-store"))
+        assert store is not None
+        store.description = long_description
+        db.commit()
+        store_id = store.id
+    product_id = add_product(
+        store_id, category_id(), "SEO Fallback Product", price=88000,
+        description="Product fallback description",
+    )
+    product_path = f"/seo-fallback-store/p/{product_id}"
+
+    store_page = client.get("/seo-fallback-store")
+    assert store_page.status_code == 200
+    assert '<meta property="og:image" content="http://testserver/static/og-default.png">' in store_page.text
+    assert '<meta property="og:image:alt" content="ویترین فروشگاه SEO Fallback Store">' in store_page.text
+    assert '<meta name="twitter:image" content="http://testserver/static/og-default.png">' in store_page.text
+    description = re.search(r'<meta name="description" content="([^"]*)">', store_page.text)
+    assert description is not None
+    assert len(description.group(1)) == 160 and description.group(1).endswith("…")
+    assert long_description not in store_page.text.split("<head>", 1)[1].split("</head>", 1)[0]
+
+    product_page = client.get(product_path)
+    assert product_page.status_code == 200
+    assert '<meta property="og:image" content="http://testserver/static/og-default.png">' in product_page.text
+    assert '<meta property="og:image:alt" content="SEO Fallback Product">' in product_page.text
+
+    token = csrf_from(client.get("/seller/dashboard").text)
+    r = client.post(
+        "/seller/store/media",
+        data={"csrf": token, "remove_logo": "false", "remove_cover": "false"},
+        files={"logo": ("logo.png", png_bytes(), "image/png")},
+        headers=headers(), follow_redirects=False,
+    )
+    assert r.status_code == 303
+    with SessionLocal() as db:
+        store = db.get(Store, store_id)
+        assert store is not None and store.logo_key and not store.cover_key
+        logo_key = store.logo_key
+
+    for path in ("/seo-fallback-store", product_path):
+        page = client.get(path)
+        assert page.status_code == 200, path
+        assert f'<meta property="og:image" content="http://testserver/media/{logo_key}">' in page.text
+        assert '<meta property="og:image:alt" content="لوگوی فروشگاه SEO Fallback Store">' in page.text
+        assert f'<meta name="twitter:image" content="http://testserver/media/{logo_key}">' in page.text
+
+    r = client.post(
+        "/seller/store/media",
+        data={"csrf": token, "remove_logo": "false", "remove_cover": "false"},
+        files={"cover": ("cover.png", png_bytes(), "image/png")},
+        headers=headers(), follow_redirects=False,
+    )
+    assert r.status_code == 303
+    with SessionLocal() as db:
+        store = db.get(Store, store_id)
+        assert store is not None
+        assert store.logo_key == logo_key and store.cover_key and store.cover_key != logo_key
+        cover_key = store.cover_key
+
+    for path, alt in (
+        ("/seo-fallback-store", "تصویر فروشگاه SEO Fallback Store"),
+        (product_path, "تصویر فروشگاه SEO Fallback Store"),
+    ):
+        page = client.get(path)
+        assert page.status_code == 200, path
+        assert f'<meta property="og:image" content="http://testserver/media/{cover_key}">' in page.text
+        assert f'<meta property="og:image:alt" content="{alt}">' in page.text
+        assert f'<meta name="twitter:image" content="http://testserver/media/{cover_key}">' in page.text
