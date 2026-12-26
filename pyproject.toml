@@ -1,7 +1,7 @@
 [project]
 name = "shelf"
 version = "0.1.0"
-description = "Shelf MVP - Persian-first product catalog and inquiry platform"
+description = "Persian-first storefront, product catalog, and customer inquiry platform for independent sellers"
 requires-python = ">=3.12"
 dependencies = [
   "fastapi==0.115.12", "uvicorn[standard]==0.34.2", "SQLAlchemy==2.0.40",
