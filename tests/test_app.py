@@ -1040,6 +1040,8 @@ def test_request_body_size_cap_returns_413_for_large_and_streamed_bodies(client)
         "/signup", content=oversized, headers={"Content-Type": "application/x-www-form-urlencoded", **headers()}
     )
     assert r.status_code == 413
+    assert r.headers["content-type"].startswith("text/html")
+    assert "درخواست بسیار بزرگ" in r.text and "صفحه پیدا نشد" not in r.text
     assert r.headers["x-content-type-options"] == "nosniff"
     assert r.headers["x-frame-options"] == "DENY"
 
@@ -1052,6 +1054,7 @@ def test_request_body_size_cap_returns_413_for_large_and_streamed_bodies(client)
         "/signup", content=stream(), headers={"Content-Type": "application/x-www-form-urlencoded", **headers()}
     )
     assert r.status_code == 413
+    assert r.headers["content-type"].startswith("text/html")
     assert "درخواست بسیار بزرگ" in r.text
 
 
@@ -5495,3 +5498,142 @@ def test_seo_social_image_fallbacks_and_long_meta_description(client):
         assert f'<meta property="og:image" content="http://testserver/media/{cover_key}">' in page.text
         assert f'<meta property="og:image:alt" content="{alt}">' in page.text
         assert f'<meta name="twitter:image" content="http://testserver/media/{cover_key}">' in page.text
+
+
+def assert_persian_error_page(response, status_code, title):
+    assert response.status_code == status_code, response.text[:500]
+    assert response.headers["content-type"].startswith("text/html")
+    assert '<html lang="fa" dir="rtl">' in response.text
+    assert response.text.count("<h1>") == 1
+    assert f"<h1>{title}</h1>" in response.text
+    assert f"خطای {persian_digits(str(status_code))}" in response.text
+    assert '<meta name="robots" content="noindex, nofollow">' in response.text
+    assert 'rel="canonical"' not in response.text
+    assert '{"detail"' not in response.text
+    assert "Not Found" not in response.text
+    assert "شناسه پیگیری:" in response.text
+    assert response.headers["x-request-id"]
+    assert response.headers["cache-control"] == "no-store"
+    assert response.headers["x-content-type-options"] == "nosniff"
+
+
+def test_persian_error_pages_and_machine_error_responses(client):
+    # Unknown public page: Persian HTML error page with helpful navigation.
+    r = client.get("/this-page-does-not-exist")
+    assert_persian_error_page(r, 404, "صفحه پیدا نشد")
+    assert "این صفحه پیدا نشد" in r.text
+    assert 'href="/"' in r.text and "صفحه اصلی شلف" in r.text
+    assert 'href="/catalog"' in r.text and "مشاهده کاتالوگ" in r.text
+    assert "/this-page-does-not-exist" not in r.text
+
+    # Unpublished storefronts use the same generic 404 without leaking store details.
+    assert signup(client, handle="errorstore", store="Error Store").status_code == 303
+    assert onboard(client, slug="error-store", name="Error Store").status_code == 303
+    with client.__class__(client.app, base_url=ORIGIN) as anon:
+        assert anon.get("/error-store").status_code == 200
+    token = csrf_from(client.get("/seller/store/settings").text)
+    unpublished = client.post(
+        "/seller/store/publish",
+        data={"action": "unpublish", "csrf": token},
+        headers=headers(), follow_redirects=False,
+    )
+    assert unpublished.status_code == 303
+    with client.__class__(client.app, base_url=ORIGIN) as anon:
+        hidden = anon.get("/error-store")
+    assert_persian_error_page(hidden, 404, "صفحه پیدا نشد")
+    assert "Error Store" not in hidden.text and "error-store" not in hidden.text
+
+    # Seller-facing 404 keeps a contextual link back to the seller panel.
+    seller_missing = client.get("/seller/products/999999/edit")
+    assert_persian_error_page(seller_missing, 404, "صفحه پیدا نشد")
+    assert 'href="/seller/dashboard"' in seller_missing.text
+    assert "پنل فروشنده" in seller_missing.text
+
+    # Admin users hitting seller-only routes get the same masked page with an admin link.
+    make_admin("erroradmin@example.com")
+    admin = login_as(client.app, "erroradmin@example.com", "AdminPassword123!")
+    try:
+        admin_missing = admin.get("/seller/dashboard")
+        assert_persian_error_page(admin_missing, 404, "صفحه پیدا نشد")
+        assert 'href="/admin"' in admin_missing.text
+        assert "مدیریت شلف" in admin_missing.text
+    finally:
+        admin.__exit__(None, None, None)
+
+    # Unsupported method on a GET-only page keeps the Allow header.
+    method_not_allowed = client.post("/catalog", headers=headers())
+    assert_persian_error_page(method_not_allowed, 405, "روش درخواست پشتیبانی نمی‌شود")
+    assert "GET" in method_not_allowed.headers["allow"]
+
+    # Validation errors from query parsing and oversized path IDs.
+    bad_price = client.get("/catalog?min_price=abc")
+    assert_persian_error_page(bad_price, 422, "درخواست نامعتبر است")
+    assert "درخواست نامعتبر است." in bad_price.text
+    oversized_id = client.get("/any-store/p/" + "9" * 30)
+    assert_persian_error_page(oversized_id, 422, "درخواست نامعتبر است")
+
+    # CSRF failures render the Persian 403 page instead of JSON/plain text.
+    forbidden = client.post(
+        "/signup",
+        data={
+            "full_name": "Nope", "instagram_handle": "nope1", "store_name": "Nope",
+            "password": "Password123!", "password_confirm": "Password123!",
+            "website": "", "csrf": "bad",
+        },
+        headers=headers(),
+    )
+    assert_persian_error_page(forbidden, 403, "دسترسی ممکن نیست")
+
+    # Conflict errors keep their safe Persian detail (already-published product).
+    assert create_product(client, title="Error Page Product", sku="ERR-1").status_code == 303
+    with SessionLocal() as db:
+        product_id = db.scalar(select(Product.id).where(Product.sku == "ERR-1"))
+        assert product_id is not None
+    token = csrf_from(client.get("/seller/products").text)
+    conflict = client.post(
+        f"/seller/products/{product_id}/publish",
+        data={"csrf": token},
+        headers=headers(), follow_redirects=False,
+    )
+    assert_persian_error_page(conflict, 409, "تداخل در درخواست")
+    assert "محصول قبلاً منتشر شده است." in conflict.text
+
+    # Rate limiting preserves Retry-After and explains the wait in Persian.
+    login_tokens = re.findall(r'name="csrf" value="([^"]+)"', client.get("/login").text)
+    login_token = login_tokens[-1]
+    limited = None
+    for _ in range(6):
+        limited = client.post(
+            "/login",
+            data={"identifier": "sellerx", "password": "wrong-password", "csrf": login_token, "website": ""},
+            headers=headers(), follow_redirects=False,
+        )
+    assert limited is not None
+    assert_persian_error_page(limited, 429, "تعداد درخواست‌ها بیش از حد مجاز است")
+    assert limited.headers["retry-after"] == "900"
+    assert "تعداد درخواست‌ها بیش از حد مجاز است" in limited.text
+    assert "دقیقه دیگر دوباره تلاش کنید" in limited.text
+
+    # Machine callers keep JSON errors.
+    as_json = client.get(
+        "/this-page-does-not-exist", headers={"Accept": "application/json", **headers()}
+    )
+    assert as_json.status_code == 404
+    assert as_json.headers["content-type"].startswith("application/json")
+    assert as_json.json() == {"detail": "Not Found"}
+    missing_media = client.get("/media/not-a-valid-key")
+    assert missing_media.status_code == 404
+    assert missing_media.headers["content-type"].startswith("application/json")
+
+    # Authentication redirects are preserved (not converted to error pages).
+    with client.__class__(client.app, base_url=ORIGIN) as anon:
+        redirect = anon.get("/seller/dashboard", follow_redirects=False)
+    assert redirect.status_code == 303 and redirect.headers["location"] == "/login"
+
+    # Browsers requesting /favicon.ico are redirected to the bundled SVG icon.
+    favicon = client.get("/favicon.ico", follow_redirects=False)
+    assert favicon.status_code == 308
+    assert favicon.headers["location"] == "/static/favicon.svg"
+    followed = client.get("/favicon.ico")
+    assert followed.status_code == 200
+    assert followed.headers["content-type"].startswith("image/svg+xml")

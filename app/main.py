@@ -7,6 +7,7 @@ from fastapi import FastAPI, Request, Depends, Form, UploadFile, File, HTTPExcep
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import HTMLResponse, RedirectResponse, FileResponse, JSONResponse, PlainTextResponse, Response
 from starlette.concurrency import run_in_threadpool
+from starlette.exceptions import HTTPException as StarletteHTTPException
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 from sqlalchemy.orm import Session, joinedload, aliased
@@ -533,7 +534,7 @@ async def security_and_session(request: Request, call_next):
                 too_large = False
 
     if too_large:
-        response = PlainTextResponse("درخواست بسیار بزرگ است.", status_code=413)
+        response = render_error_page(request, 413)
     else:
         raw = request.cookies.get("shelf_session", "")
         if raw:
@@ -577,7 +578,7 @@ async def security_and_session(request: Request, call_next):
                 "request_failed",
                 extra={"request_id": request_id, "method": request.method, "path": request.url.path, "client_ip": client_ip(request)},
             )
-            response = PlainTextResponse("خطای داخلی سرور.", status_code=500)
+            response = render_error_page(request, 500)
 
     response.headers["X-Content-Type-Options"] = "nosniff"
     response.headers["Referrer-Policy"] = "strict-origin-when-cross-origin"
@@ -623,11 +624,6 @@ async def security_and_session(request: Request, call_next):
         },
     )
     return response
-
-
-@app.exception_handler(RequestValidationError)
-async def validation_error_handler(request: Request, exc: RequestValidationError):
-    return JSONResponse({"detail": "درخواست نامعتبر است."}, status_code=422)
 
 
 DEFAULT_SEO_TITLE = "شلف | کاتالوگ فروشگاهی"
@@ -1151,6 +1147,165 @@ def page(request, name, *, status_code: int = 200, **kw):
     return templates.TemplateResponse(request, name, ctx(request, **kw), status_code=status_code)
 
 
+ERROR_PAGE_CONTENT = {
+    400: (
+        "درخواست نامعتبر است",
+        "اطلاعات ارسال‌شده کامل یا درست نیست. لطفاً آن‌ها را بررسی کنید و دوباره تلاش کنید.",
+    ),
+    401: (
+        "ورود لازم است",
+        "برای مشاهده این صفحه ابتدا وارد حساب خود شوید.",
+    ),
+    403: (
+        "دسترسی ممکن نیست",
+        "شما اجازه دسترسی به این صفحه را ندارید یا درخواست شما نامعتبر است. "
+        "اگر از یک لینک قدیمی استفاده می‌کنید، از منوی بالا به صفحه اصلی برگردید.",
+    ),
+    404: (
+        "صفحه پیدا نشد",
+        "این صفحه پیدا نشد. ممکن است نشانی آن تغییر کرده باشد، صفحه حذف شده "
+        "باشد یا در دسترس عمومی نباشد.",
+    ),
+    405: (
+        "روش درخواست پشتیبانی نمی‌شود",
+        "این عمل با این نشانی امکان‌پذیر نیست. لطفاً از لینک‌های همین صفحه استفاده کنید.",
+    ),
+    409: (
+        "تداخل در درخواست",
+        "این عمل در وضعیت فعلی امکان‌پذیر نیست. لطفاً صفحه را تازه کنید و دوباره تلاش کنید.",
+    ),
+    413: (
+        "درخواست بسیار بزرگ است",
+        "درخواست بسیار بزرگ است و حجم اطلاعات ارسالی از حد مجاز بیشتر است. "
+        "لطفاً فایل کوچک‌تری انتخاب کنید یا متن کوتاه‌تری ارسال کنید.",
+    ),
+    422: (
+        "درخواست نامعتبر است",
+        "درخواست نامعتبر است. لطفاً نشانی یا اطلاعات واردشده را بررسی کنید و دوباره تلاش کنید.",
+    ),
+    429: (
+        "تعداد درخواست‌ها بیش از حد مجاز است",
+        "تعداد درخواست‌ها بیش از حد مجاز است. لطفاً کمی بعد دوباره تلاش کنید.",
+    ),
+    500: (
+        "مشکلی در سرور پیش آمد",
+        "خطای داخلی سرور رخ داد. لطفاً کمی بعد دوباره تلاش کنید؛ "
+        "اگر مشکل ادامه داشت، با پشتیبانی تماس بگیرید.",
+    ),
+    503: (
+        "سرویس در دسترس نیست",
+        "سرویس در حال حاضر در دسترس نیست. لطفاً کمی بعد دوباره تلاش کنید.",
+    ),
+}
+ERROR_PAGE_DEFAULT = (
+    "مشکلی پیش آمد",
+    "مشکلی پیش آمد. لطفاً کمی بعد دوباره تلاش کنید.",
+)
+ERROR_DETAIL_STATUSES = {400, 409, 429}
+ERROR_JSON_PATHS = {"/openapi.json", "/robots.txt", "/sitemap.xml", "/favicon.ico", "/health", "/healthz", "/docs", "/redoc"}
+ERROR_JSON_PREFIXES = ("/static/", "/media/")
+ERROR_FILE_SUFFIXES = (".json", ".xml", ".txt", ".css", ".js", ".png", ".jpg", ".jpeg", ".svg", ".ico", ".webp")
+
+
+def _safe_error_detail(detail) -> str | None:
+    if not isinstance(detail, str):
+        return None
+    text = re.sub(r"[\x00-\x1f\x7f]+", " ", detail).strip()
+    if not text or len(text) > 300:
+        return None
+    if not re.search(r"[\u0600-\u06FF]", text):
+        return None
+    return text
+
+
+def _error_wants_html(request: Request) -> bool:
+    path = request.url.path
+    if path in ERROR_JSON_PATHS or path.startswith(ERROR_JSON_PREFIXES):
+        return False
+    accept = (request.headers.get("accept") or "").lower()
+    if "application/json" in accept and "text/html" not in accept:
+        return False
+    if "text/html" in accept:
+        return True
+    last_segment = path.rsplit("/", 1)[-1].lower()
+    if last_segment.endswith(ERROR_FILE_SUFFIXES):
+        return False
+    return True
+
+
+def _error_retry_hint(headers) -> str | None:
+    retry_after = None
+    for key, value in (headers or {}).items():
+        if key.lower() == "retry-after":
+            retry_after = value
+            break
+    try:
+        seconds = int(str(retry_after).strip())
+    except (TypeError, ValueError):
+        return None
+    if seconds <= 0:
+        return None
+    if seconds < 60:
+        return f"حدود {format_number(seconds)} ثانیه دیگر دوباره تلاش کنید."
+    return f"حدود {format_number(math.ceil(seconds / 60))} دقیقه دیگر دوباره تلاش کنید."
+
+
+def render_error_page(request: Request, status_code: int, detail=None, headers=None):
+    title, message = ERROR_PAGE_CONTENT.get(status_code, ERROR_PAGE_DEFAULT)
+    if status_code in ERROR_DETAIL_STATUSES:
+        safe_detail = _safe_error_detail(detail)
+        if safe_detail:
+            message = safe_detail
+    raw_request_id = getattr(request.state, "request_id", "") or ""
+    request_id = raw_request_id if re.fullmatch(r"[A-Za-z0-9._-]{1,64}", raw_request_id) else ""
+    retry_path = request.url.path if request.url.path.startswith("/") else "/"
+    show_retry = (
+        status_code in {429, 500, 503}
+        and request.method in {"GET", "HEAD"}
+    )
+    try:
+        return page(
+            request, "public/error.html", status_code=status_code,
+            error_status=status_code, error_title=title, error_message=message,
+            retry_hint=_error_retry_hint(headers), show_retry=show_retry,
+            retry_path=retry_path, request_id=request_id,
+            seo=page_seo(
+                title=f"{title} | شلف", description=message, path=None,
+                robots="noindex, nofollow",
+            ),
+        )
+    except Exception:
+        logger.exception(
+            "error_page_render_failed",
+            extra={"request_id": request_id, "method": request.method, "path": request.url.path},
+        )
+        return PlainTextResponse(f"{title}. {message}", status_code=status_code)
+
+
+@app.exception_handler(StarletteHTTPException)
+async def http_error_handler(request: Request, exc: StarletteHTTPException):
+    status_code = exc.status_code
+    headers = dict(exc.headers or {})
+    if status_code in {301, 302, 303, 307, 308} and any(
+        key.lower() == "location" for key in headers
+    ):
+        return Response(status_code=status_code, headers=headers)
+    if not _error_wants_html(request):
+        detail = exc.detail if isinstance(exc.detail, str) and exc.detail else "درخواست نامعتبر است."
+        return JSONResponse({"detail": detail}, status_code=status_code, headers=headers)
+    response = render_error_page(request, status_code, detail=exc.detail, headers=headers)
+    for key, value in headers.items():
+        response.headers[key] = value
+    return response
+
+
+@app.exception_handler(RequestValidationError)
+async def validation_error_handler(request: Request, exc: RequestValidationError):
+    if _error_wants_html(request):
+        return render_error_page(request, 422)
+    return JSONResponse({"detail": "درخواست نامعتبر است."}, status_code=422)
+
+
 @app.get("/healthz")
 def health(db: Session = Depends(get_db)):
     try:
@@ -1163,6 +1318,11 @@ def health(db: Session = Depends(get_db)):
 @app.get("/health")
 def health_alias(db: Session = Depends(get_db)):
     return health(db)
+
+
+@app.get("/favicon.ico", include_in_schema=False)
+def favicon():
+    return RedirectResponse("/static/favicon.svg", status_code=308)
 
 
 @app.get("/robots.txt")

@@ -122,6 +122,18 @@ main{flex:1;width:100%;max-width:var(--page);margin-inline:auto;padding-inline:v
 .success{display:flex;align-items:flex-start;gap:10px;padding:14px 16px;border:1px solid var(--green);border-inline-end:4px solid var(--green);background:var(--green-soft);color:var(--ink);font-weight:600;margin:18px 0;animation:slideDown .45s var(--ease) backwards}
 .success .icon{color:var(--green);margin-top:3px}
 
+/* Error pages */
+.error-section{padding-block:clamp(36px,6vw,72px)}
+.error-card{max-width:720px;margin-inline:auto;background:var(--surface);border:1px solid var(--ink);box-shadow:10px 10px 0 var(--ink);padding:clamp(24px,4vw,44px);text-align:start;animation:rise .6s var(--ease) backwards}
+.error-code{font-family:var(--font-mono);font-size:clamp(3.2rem,10vw,5.5rem);font-weight:900;line-height:1.1;letter-spacing:-.04em;color:var(--red);margin-top:14px}
+.error-card h1{font-size:clamp(1.7rem,4vw,2.6rem);line-height:1.35;font-weight:900;letter-spacing:-.03em;margin-top:6px}
+.error-card .page-lead{margin-top:12px}
+.error-hint{display:flex;align-items:center;gap:8px;margin-top:16px;font-size:13px;font-weight:700;color:var(--ink-soft)}
+.error-hint .icon{width:16px;height:16px;color:var(--red);flex:0 0 auto}
+.error-actions{margin-top:24px}
+.error-request-id{margin-top:20px;padding-top:14px;border-top:1px solid var(--line);font-size:12px;color:var(--muted);overflow-wrap:anywhere}
+.error-request-id code{font-family:var(--font-mono);font-size:12px;color:var(--ink-soft)}
+
 /* Home hero */
 .hero{position:relative;isolation:isolate;display:grid;grid-template-columns:minmax(0,1.05fr) minmax(0,.95fr);gap:clamp(28px,5vw,64px);align-items:center;padding-block:clamp(36px,6vw,76px)}
 .hero::before{content:"";position:absolute;inset:0;z-index:-1;background-image:linear-gradient(to left,rgba(17,17,16,.055) 1px,transparent 1px);background-size:25% 100%;pointer-events:none}
@@ -612,6 +624,8 @@ a.kpi-card:hover{transform:translate(-2px,-2px);box-shadow:5px 5px 0 var(--ink)}
   .card-arrow{opacity:1;transform:none;width:30px;height:30px;inset-inline-start:8px;bottom:8px}
 }
 @media(max-width:520px){
+  .error-actions{flex-direction:column;align-items:stretch}
+  .error-actions .btn{width:100%}
   .grid{grid-template-columns:1fr}
   .kpi-grid,.kpi-grid-4{grid-template-columns:1fr}
   .admin-facts{grid-template-columns:1fr}

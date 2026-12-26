@@ -1,0 +1,31 @@
+{% extends 'base.html' %}
+{% from '_icons.html' import icon %}
+{% block content %}
+<section class="section error-section">
+  <div class="error-card">
+    <span class="eyebrow">{{ icon('alert') }} خطای {{ error_status|fa_digits }}</span>
+    <div class="error-code" aria-hidden="true">{{ error_status|fa_digits }}</div>
+    <h1>{{ error_title }}</h1>
+    <p class="page-lead">{{ error_message }}</p>
+    {% if retry_hint %}
+    <p class="error-hint">{{ icon('clock') }}<span>{{ retry_hint }}</span></p>
+    {% endif %}
+    <div class="actions error-actions">
+      {% if user and user.role == 'admin' %}
+      <a class="btn" href="/admin">{{ icon('shield') }}<span>مدیریت شلف</span></a>
+      {% elif user %}
+      <a class="btn" href="/seller/dashboard">{{ icon('store') }}<span>پنل فروشنده</span></a>
+      {% else %}
+      <a class="btn" href="/">{{ icon('store') }}<span>صفحه اصلی شلف</span></a>
+      {% endif %}
+      <a class="btn ghost" href="/catalog">{{ icon('grid') }}<span>مشاهده کاتالوگ</span></a>
+      {% if show_retry %}
+      <a class="btn ghost" href="{{ retry_path }}">{{ icon('refresh') }}<span>تلاش دوباره</span></a>
+      {% endif %}
+    </div>
+    {% if request_id %}
+    <p class="error-request-id">شناسه پیگیری: <code dir="ltr">{{ request_id }}</code></p>
+    {% endif %}
+  </div>
+</section>
+{% endblock %}
