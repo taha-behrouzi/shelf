@@ -1477,10 +1477,9 @@ def onboarding(
     return RedirectResponse("/seller/dashboard", 303)
 
 
-@app.get("/seller/dashboard")
-def dashboard(request: Request, user: User = Depends(require_onboarded_seller), db: Session = Depends(get_db), error: str | None = None):
-    if user.role != "seller":
-        raise HTTPException(404)
+def seller_dashboard_page(
+    request: Request, user: User, db: Session, *, error: str | None = None,
+):
     store = owner_store(db, user)
     sub = active_subscription(db, store)
     now = datetime.now(timezone.utc)
@@ -1500,6 +1499,13 @@ def dashboard(request: Request, user: User = Depends(require_onboarded_seller), 
         request, "seller/dashboard.html", store=store, products=products, inquiries=inquiries,
         sub=sub, is_pro=is_pro, error=error, public_visible=public_visible,
     )
+
+
+@app.get("/seller/dashboard")
+def dashboard(request: Request, user: User = Depends(require_onboarded_seller), db: Session = Depends(get_db), error: str | None = None):
+    if user.role != "seller":
+        raise HTTPException(404)
+    return seller_dashboard_page(request, user, db, error=error)
 
 
 @app.get("/seller/subscription")
@@ -1650,10 +1656,7 @@ async def store_media(
         db.rollback()
         for key in new_keys:
             (MEDIA / key).unlink(missing_ok=True)
-        return page(
-            request, "seller/dashboard.html", store=store,
-            sub=active_subscription(db, store), products=[], inquiries=[], error=str(exc),
-        )
+        return seller_dashboard_page(request, user, db, error=str(exc))
     except Exception:
         db.rollback()
         for key in new_keys:

@@ -385,6 +385,90 @@ def test_store_logo_cover_lifecycle(client):
     assert new_cover is None and not (MEDIA / cover_key).exists()
 
 
+def test_store_media_validation_error_preserves_dashboard_context(client):
+    assert signup(client, handle="mediadash", store="Media Dashboard").status_code == 303
+    assert onboard(client, slug="media-dashboard", name="Media Dashboard").status_code == 303
+    assert create_product(client, title="Dashboard Product", sku="DASH-1").status_code == 303
+    with SessionLocal() as db:
+        product = db.scalar(select(Product).where(Product.sku == "DASH-1"))
+        assert product is not None
+        product_id = product.id
+        store = db.get(Store, product.store_id)
+        assert store is not None
+        active = db.scalar(select(Subscription).where(
+            Subscription.store_id == store.id, Subscription.status == "active"
+        ))
+        if active is None:
+            db.add(Subscription(
+                store_id=store.id, plan="pro", status="active",
+                starts_at=datetime.now(timezone.utc),
+                ends_at=datetime.now(timezone.utc) + timedelta(days=30),
+            ))
+        else:
+            active.plan = "pro"
+            active.ends_at = datetime.now(timezone.utc) + timedelta(days=30)
+        db.commit()
+    with client.__class__(client.app, base_url=ORIGIN, client=("203.0.113.20", 50000)) as guest:
+        page = guest.get(f"/media-dashboard/p/{product_id}")
+        assert page.status_code == 200
+        token = csrf_from(page.text)
+        r = guest.post(
+            f"/media-dashboard/p/{product_id}/inquire",
+            data={
+                "name": "Dashboard Customer", "instagram": "", "phone": "09120000000",
+                "email": "", "message": "Is it available?", "website": "", "csrf": token,
+            },
+            headers=headers(), follow_redirects=False,
+        )
+        assert r.status_code == 303
+    token = csrf_from(client.get("/seller/dashboard").text)
+    r = client.post(
+        "/seller/store/media",
+        data={"csrf": token, "remove_logo": "false", "remove_cover": "false"},
+        files={"logo": ("logo.png", png_bytes(), "image/png")},
+        headers=headers(), follow_redirects=False,
+    )
+    assert r.status_code == 303
+    with SessionLocal() as db:
+        store = db.scalar(select(Store).where(Store.slug == "media-dashboard"))
+        assert store is not None and store.logo_key is not None and store.cover_key is None
+        logo_key = store.logo_key
+
+    def assert_dashboard_context(html):
+        for expected in (
+            "پنل فروشنده", "Test Seller", "<b>حرفه‌ای</b>", "محصولات فعال نامحدود",
+            "Dashboard Customer", "Dashboard Product", 'href="/media-dashboard"',
+            "مشاهده ویترین", f'src="/media/{logo_key}"',
+        ):
+            assert expected in html, expected
+        assert re.search(r'<b>۱\s*<span class="stat-divider">/</span>\s*نامحدود</b>', html)
+        assert "هنوز درخواستی ثبت نشده است" not in html
+
+    r = client.post(
+        "/seller/store/media",
+        data={"csrf": token, "remove_logo": "false", "remove_cover": "false"},
+        files={"logo": ("logo.png", b"not an image", "image/png")},
+        headers=headers(),
+    )
+    assert r.status_code == 200 and "فایل تصویر معتبر نیست." in r.text
+    assert_dashboard_context(r.text)
+
+    gif = io.BytesIO()
+    Image.new("RGB", (16, 16), (0, 200, 0)).save(gif, format="GIF")
+    r = client.post(
+        "/seller/store/media",
+        data={"csrf": token, "remove_logo": "false", "remove_cover": "false"},
+        files={"logo": ("anim.gif", gif.getvalue(), "image/gif")},
+        headers=headers(),
+    )
+    assert r.status_code == 200 and "نوع فایل تصویر مجاز نیست." in r.text
+    assert_dashboard_context(r.text)
+    with SessionLocal() as db:
+        store = db.scalar(select(Store).where(Store.slug == "media-dashboard"))
+        assert store is not None and store.logo_key == logo_key and store.cover_key is None
+    assert (MEDIA / logo_key).is_file()
+
+
 def test_xss_escaping_and_sql_injection_search(client):
     assert signup(client, handle="sellerxss", store="Store XSS").status_code == 303
     assert onboard(client, slug="store-xss", name="Store XSS").status_code == 303
@@ -5295,12 +5379,16 @@ def test_design_system_tokens_rtl_logical_css_and_accessibility_structure(client
     home = client.get("/")
     assert home.status_code == 200
     assert "ticker" not in home.text and "👋" not in home.text
+    assert 'class="nav-link" href="/catalog" aria-label="کاتالوگ"' in home.text
+    assert 'class="nav-link" href="/login" aria-label="ورود"' in home.text
 
     assert signup(client, handle="designseller", store="Design Store").status_code == 303
     assert onboard(client, slug="design-store", name="Design Store").status_code == 303
     dashboard = client.get("/seller/dashboard")
     assert dashboard.status_code == 200
     assert "👋" not in dashboard.text and 'class="wave"' not in dashboard.text
+    assert 'class="nav-link" href="/seller/dashboard" aria-label="پنل من"' in dashboard.text
+    assert 'class="nav-link nav-button" type="submit" aria-label="خروج"' in dashboard.text
 
     subscription = client.get("/seller/subscription")
     assert subscription.status_code == 200
@@ -5318,6 +5406,7 @@ def test_design_system_tokens_rtl_logical_css_and_accessibility_structure(client
     try:
         overview = admin.get("/admin")
         assert overview.status_code == 200
+        assert 'class="nav-link" href="/admin" aria-label="مدیریت"' in overview.text
         admin_meter = re.search(r'<progress class="meter"[^>]*>', overview.text)
         assert admin_meter is not None
         admin_meter_tag = admin_meter.group(0)
