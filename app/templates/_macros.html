@@ -31,6 +31,26 @@
   </div>
 </a>
 {%- endmacro %}
+{% macro pagination_nav(page_num, pages, pagination_query='', label='صفحه‌بندی') -%}
+{% if pages > 1 -%}
+<nav class="pagination" aria-label="{{ label }}">
+  {% if page_num > 1 %}
+  <a class="pagination-step" href="?{% if pagination_query %}{{ pagination_query }}&amp;{% endif %}page_num={{ page_num - 1 }}" rel="prev" aria-label="صفحه قبلی">{{ icon('arrow-right') }}<span>قبلی</span></a>
+  {% endif %}
+  {% for n in pagination_items(page_num, pages) %}
+  {% if n %}
+  <a href="?{% if pagination_query %}{{ pagination_query }}&amp;{% endif %}page_num={{ n }}"{% if n == page_num %} aria-current="page"{% endif %}>{{ n|fa_number }}</a>
+  {% else %}
+  <span class="pagination-gap" aria-hidden="true">…</span>
+  {% endif %}
+  {% endfor %}
+  {% if page_num < pages %}
+  <a class="pagination-step" href="?{% if pagination_query %}{{ pagination_query }}&amp;{% endif %}page_num={{ page_num + 1 }}" rel="next" aria-label="صفحه بعدی"><span>بعدی</span>{{ icon('arrow-left') }}</a>
+  {% endif %}
+</nav>
+{%- endif %}
+{%- endmacro %}
+
 {% macro contact_links(store) -%}
 {% if store.contact_phone or store.contact_email or store.contact_instagram or store.contact_telegram or store.contact_website %}
 <ul class="contact-chips store-contact-chips">

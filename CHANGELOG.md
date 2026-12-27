@@ -14,3 +14,4 @@ This project has not published a versioned release yet. The current repository s
 - Administrative store, seller, subscription, and audit-log controls.
 - PostgreSQL persistence, Alembic migrations, Docker Compose deployment setup, and backup/restore utilities.
 - Integration, security, smoke, and migration test coverage.
+- Indexed public storefront listings, eager-loaded home product cards, and compact paginated catalog and store navigation.

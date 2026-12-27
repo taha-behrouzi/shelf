@@ -234,6 +234,9 @@ main{flex:1;width:100%;max-width:var(--page);margin-inline:auto;padding-inline:v
 .pagination a{min-width:40px;height:40px;display:grid;place-items:center;border:1px solid var(--ink);background:var(--surface);font-family:var(--font-mono);font-size:13px;font-weight:700;transition:background .2s,color .2s,transform .25s var(--ease)}
 .pagination a:hover{background:var(--ink);color:#fff;transform:translateY(-2px)}
 .pagination a[aria-current="page"]{background:var(--red);border-color:var(--red);color:#fff}
+.pagination a.pagination-step{display:inline-flex;align-items:center;gap:5px;padding-inline:11px;font-family:var(--font-sans);font-size:12px;font-weight:800;white-space:nowrap}
+.pagination-step .icon{width:14px;height:14px}
+.pagination-gap{min-width:20px;height:40px;display:grid;place-items:center;font-family:var(--font-mono);font-size:13px;color:var(--muted);user-select:none}
 
 /* Forms */
 input,textarea,select{width:100%;border:1px solid var(--ink);border-radius:0;background:#fff;color:var(--ink);padding:11px 12px;font:inherit;font-size:14px;line-height:1.5;transition:border-color .2s,box-shadow .25s}

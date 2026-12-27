@@ -1,6 +1,6 @@
 {% extends 'base.html' %}
 {% from '_icons.html' import icon %}
-{% from '_macros.html' import product_card, contact_links %}
+{% from '_macros.html' import product_card, contact_links, pagination_nav %}
 {% set is_preview = preview|default(false) %}
 {% set has_contact = store.contact_phone or store.contact_email or store.contact_instagram or store.contact_telegram or store.contact_website %}
 {% block title %}{{ seo.title }}{% endblock %}
@@ -147,12 +147,6 @@
       </div>
     {% endfor %}
   </div>
-  {% if pages > 1 %}
-  <nav class="pagination" aria-label="صفحه‌بندی محصولات فروشگاه">
-    {% for n in range(1, pages + 1) %}
-      <a href="?{% if pagination_query %}{{ pagination_query }}&amp;{% endif %}page_num={{ n }}" {% if n==page_num %}aria-current="page"{% endif %}>{{ n|fa_number }}</a>
-    {% endfor %}
-  </nav>
-  {% endif %}
+  {{ pagination_nav(page_num, pages, pagination_query, 'صفحه‌بندی محصولات فروشگاه') }}
 </section>
 {% endblock %}

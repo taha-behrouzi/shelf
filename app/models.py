@@ -63,6 +63,27 @@ class Product(Base):
             "status IN ('draft','published','unpublished','archived')", name="ck_products_status"
         ),
         Index("uq_products_store_sku", "store_id", "sku", unique=True, postgresql_where=text("sku IS NOT NULL")),
+        Index(
+            "ix_products_public_created", "created_at", "id",
+            postgresql_where=text("is_active AND status = 'published'"),
+        ),
+        Index(
+            "ix_products_public_store_created", "store_id", "created_at", "id",
+            postgresql_where=text("is_active AND status = 'published'"),
+        ),
+        Index(
+            "ix_products_public_category_created", "category_id", "created_at", "id",
+            postgresql_where=text("is_active AND status = 'published'"),
+        ),
+        Index(
+            "ix_products_public_store_category_created",
+            "store_id", "category_id", "created_at", "id",
+            postgresql_where=text("is_active AND status = 'published'"),
+        ),
+        Index(
+            "ix_products_public_price", "price_toman", "id",
+            postgresql_where=text("is_active AND status = 'published'"),
+        ),
     )
     id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
     store_id: Mapped[int] = mapped_column(ForeignKey("stores.id"), index=True)

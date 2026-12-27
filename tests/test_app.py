@@ -3,25 +3,29 @@ import os
 import re
 import subprocess
 import sys
+from contextlib import contextmanager
 from datetime import date, datetime, time, timedelta, timezone
 from pathlib import Path
 
 from PIL import Image
 from fastapi.testclient import TestClient
-from sqlalchemy import func, select
+from sqlalchemy import event, func, select
 from sqlalchemy.orm import joinedload
 from starlette.requests import Request
 
 import pytest
 
 from app.config import settings
-from app.db import SessionLocal
+from app.db import SessionLocal, engine
 from app.localization import (
     format_jalali_date, format_jalali_datetime, format_jalali_time, format_number,
     format_toman, gregorian_to_jalali, jalali_to_gregorian, normalize_digits,
     parse_localized_int, persian_digits,
 )
-from app.main import MAX_REQUEST_BYTES, MEDIA, active_subscription, canonical_origin, client_ip
+from app.main import (
+    MAX_REQUEST_BYTES, MEDIA, active_subscription, canonical_origin, client_ip,
+    pagination_items,
+)
 from app.models import (
     AuditLog, AuthSession, Category, Inquiry, Product, ProductImage, RateLimitBucket,
     Store, Subscription, SubscriptionRequest, User
@@ -467,6 +471,20 @@ def test_store_media_validation_error_preserves_dashboard_context(client):
         store = db.scalar(select(Store).where(Store.slug == "media-dashboard"))
         assert store is not None and store.logo_key == logo_key and store.cover_key is None
     assert (MEDIA / logo_key).is_file()
+
+
+@contextmanager
+def captured_sql_queries():
+    statements = []
+
+    def capture(conn, cursor, statement, parameters, context, executemany):
+        statements.append(statement)
+
+    event.listen(engine, "before_cursor_execute", capture)
+    try:
+        yield statements
+    finally:
+        event.remove(engine, "before_cursor_execute", capture)
 
 
 def test_xss_escaping_and_sql_injection_search(client):
@@ -4877,6 +4895,199 @@ def test_catalog_sorting_availability_and_related_products_visibility(client):
     assert unavailable.text.index("Other Store Same Category 2") < unavailable.text.index(
         "Same Store Other Category"
     )
+
+
+def test_pagination_items_stays_compact_at_page_boundaries():
+    assert pagination_items(1, 1) == [1]
+    assert pagination_items(4, 7) == [1, 2, 3, 4, 5, 6, 7]
+    for total in (8, 9, 10, 100, 4000):
+        for current in (1, 2, 3, 4, total // 2, total - 2, total - 1, total, total + 5, -3):
+            items = pagination_items(current, total)
+            numbers = [item for item in items if item is not None]
+            expected_current = max(1, min(current, total))
+            assert len(items) <= 7, (current, total, items)
+            assert numbers == sorted(set(numbers)), (current, total, items)
+            assert numbers[0] == 1 and numbers[-1] == total, (current, total, items)
+            assert expected_current in numbers, (current, total, items)
+            assert items[0] is not None and items[-1] is not None
+            assert all(
+                left is not None or right is not None
+                for left, right in zip(items, items[1:])
+            ), (current, total, items)
+
+
+def test_storefront_pagination_is_bounded_filter_preserving_and_query_bounded(client):
+    assert signup(client, handle="pagedseller", store="Paged Store").status_code == 303
+    assert onboard(client, slug="paged-store", name="Paged Store").status_code == 303
+    base_time = datetime.now(timezone.utc) - timedelta(days=1)
+    with SessionLocal() as db:
+        store = db.scalar(select(Store).where(Store.slug == "paged-store"))
+        assert store is not None
+        cats = db.scalars(select(Category).order_by(Category.id)).all()
+        assert len(cats) >= 2
+        other_user = User(
+            full_name="Second Paged Seller", email="paged2@example.com",
+            instagram_handle="paged2", password_hash=hash_password("Password123!"),
+            role="seller", is_active=True,
+        )
+        db.add(other_user)
+        db.flush()
+        other_store = Store(
+            owner_user_id=other_user.id, name="Other Paged Store", slug="other-paged-store",
+            description="Other paged store", primary_category_id=cats[1].id,
+            is_public=True, is_published=True,
+            onboarding_completed_at=datetime.now(timezone.utc),
+        )
+        db.add(other_store)
+        db.flush()
+        store_id, other_store_id = store.id, other_store.id
+        cat1_id, cat2_id = cats[0].id, cats[1].id
+        cat1_slug, cat2_slug = cats[0].slug, cats[1].slug
+        products = []
+        for i in range(1, 121):
+            products.append(Product(
+                store_id=store_id if i % 2 else other_store_id,
+                category_id=cat1_id if ((i - 1) // 2) % 2 == 0 else cat2_id,
+                title=f"Paged Product {i:03d}",
+                description=f"Paged description {i}",
+                price_toman=10000 + i * 1000,
+                status="published", is_active=True, is_available=(i % 2 == 1),
+                created_at=base_time + timedelta(seconds=i),
+            ))
+        db.add_all(products)
+        db.flush()
+        product_ids = [product.id for product in products]
+        for i, product in enumerate(products, start=1):
+            db.add(ProductImage(
+                product_id=product.id, storage_key=f"{i:048x}.webp",
+                mime_type="image/webp", size_bytes=1000, sort_order=0,
+            ))
+        db.commit()
+
+    def page_nav(html):
+        assert '<nav class="pagination"' in html
+        return html.split('<nav class="pagination"', 1)[1].split("</nav>", 1)[0]
+
+    with client.__class__(client.app, base_url=ORIGIN) as anon:
+        # Warm the pooled connection so query counts reflect the request itself.
+        assert anon.get("/healthz").status_code == 200
+
+        with captured_sql_queries() as home_queries:
+            home = anon.get("/")
+        assert home.status_code == 200
+        assert home.text.count('class="product-card"') == 8
+        assert "Paged Product 120" in home.text and "Paged Product 113" in home.text
+        assert len(home_queries) <= 4, home_queries
+
+        with captured_sql_queries() as catalog_queries:
+            catalog = anon.get("/catalog")
+        assert catalog.status_code == 200
+        assert catalog.text.count('class="product-card"') == 12
+        assert "Paged Product 120" in catalog.text and "Paged Product 109" in catalog.text
+        assert 'href="?page_num=1"' in catalog.text
+        assert 'href="?page_num=2" rel="next"' in catalog.text
+        assert 'aria-current="page">۱<' in catalog.text
+        assert "rel=\"prev\"" not in page_nav(catalog.text)
+        assert len(catalog_queries) <= 5, catalog_queries
+
+        nav = page_nav(catalog.text)
+        assert len(re.findall(r"<a\b", nav)) <= 8
+        assert "page_num=10" in nav and "page_num=5" not in nav
+        assert 'class="pagination-gap"' in nav and "…" in nav
+
+        middle = anon.get("/catalog?page_num=5")
+        assert middle.status_code == 200
+        assert middle.text.count('class="product-card"') == 12
+        assert "Paged Product 072" in middle.text and "Paged Product 061" in middle.text
+        assert "Paged Product 084" not in middle.text
+        middle_nav = page_nav(middle.text)
+        assert 'href="?page_num=4" rel="prev"' in middle_nav
+        assert 'href="?page_num=6" rel="next"' in middle_nav
+        assert 'aria-current="page">۵<' in middle_nav
+        assert "page_num=2" not in middle_nav and "page_num=8" not in middle_nav
+        assert middle_nav.count('class="pagination-gap"') == 2
+        assert len(re.findall(r"<a\b", middle_nav)) <= 9
+
+        last = anon.get("/catalog?page_num=999")
+        assert last.status_code == 200
+        assert '<link rel="canonical" href="http://testserver/catalog?page_num=10">' in last.text
+        assert "Paged Product 012" in last.text and "Paged Product 001" in last.text
+        last_nav = page_nav(last.text)
+        assert 'href="?page_num=9" rel="prev"' in last_nav
+        assert 'rel="next"' not in last_nav
+        assert 'aria-current="page">۱۰<' in last_nav
+        assert "page_num=5" not in last_nav
+
+        low = anon.get("/catalog?page_num=-3")
+        assert low.status_code == 200
+        assert '<link rel="canonical" href="http://testserver/catalog">' in low.text
+        assert "Paged Product 120" in low.text
+
+        bad_page = anon.get("/catalog?page_num=not-a-number")
+        assert bad_page.status_code == 422
+        assert "درخواست نامعتبر است." in bad_page.text
+
+        searched = anon.get("/catalog?q=Paged+Product&page_num=3")
+        assert searched.status_code == 200
+        searched_nav = page_nav(searched.text)
+        assert 'href="?q=Paged+Product&amp;page_num=2" rel="prev"' in searched_nav
+        assert 'href="?q=Paged+Product&amp;page_num=4" rel="next"' in searched_nav
+
+        with captured_sql_queries() as filtered_catalog_queries:
+            filtered_catalog = anon.get(
+                f"/catalog?category={cat2_slug}&sort=price_asc&page_num=2"
+            )
+        assert filtered_catalog.status_code == 200
+        assert "۶۰ محصول" in filtered_catalog.text
+        assert len(filtered_catalog_queries) <= 5, filtered_catalog_queries
+        filtered_nav = page_nav(filtered_catalog.text)
+        assert (
+            f'href="?category={cat2_slug}&amp;sort=price_asc&amp;page_num=1" rel="prev"'
+            in filtered_nav
+        )
+        assert (
+            f'href="?category={cat2_slug}&amp;sort=price_asc&amp;page_num=3" rel="next"'
+            in filtered_nav
+        )
+
+        asc_page1 = anon.get("/catalog?sort=price_asc")
+        asc_page2 = anon.get("/catalog?sort=price_asc&page_num=2")
+        assert re.findall(r'<b class="pc-title">([^<]+)</b>', asc_page1.text)[0] == "Paged Product 001"
+        assert re.findall(r'<b class="pc-title">([^<]+)</b>', asc_page2.text)[0] == "Paged Product 013"
+
+        with captured_sql_queries() as store_queries:
+            store_page = anon.get("/paged-store?page_num=2")
+        assert store_page.status_code == 200
+        assert "<title>Paged Store — صفحه ۲ | شلف</title>" in store_page.text
+        assert store_page.text.count('class="product-card"') == 12
+        assert "Paged Product 119" not in store_page.text
+        assert len(store_queries) <= 4, store_queries
+        store_nav = page_nav(store_page.text)
+        assert 'href="?page_num=1" rel="prev"' in store_nav
+        assert 'href="?page_num=3" rel="next"' in store_nav
+
+        with captured_sql_queries() as filtered_store_queries:
+            filtered_store = anon.get(
+                f"/paged-store?category={cat1_slug}&sort=price_asc&page_num=2"
+            )
+        assert filtered_store.status_code == 200
+        assert "۳۰ محصول" in filtered_store.text
+        assert len(filtered_store_queries) <= 5, filtered_store_queries
+        filtered_store_nav = page_nav(filtered_store.text)
+        assert (
+            f'href="?category={cat1_slug}&amp;sort=price_asc&amp;page_num=1" rel="prev"'
+            in filtered_store_nav
+        )
+        assert (
+            f'href="?category={cat1_slug}&amp;sort=price_asc&amp;page_num=3" rel="next"'
+            in filtered_store_nav
+        )
+
+        with captured_sql_queries() as product_queries:
+            detail = anon.get(f"/paged-store/p/{product_ids[0]}")
+        assert detail.status_code == 200
+        assert "Paged Product 001" in detail.text
+        assert len(product_queries) <= 4, product_queries
 
 
 def test_inquiry_contact_validation_rejects_invalid_and_preserves_form(client):

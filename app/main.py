@@ -214,6 +214,38 @@ def product_order_by(sort: str):
     return (Product.created_at.desc(), Product.id.desc())
 
 
+def pagination_items(current: int, total: int, siblings: int = 1) -> list[int | None]:
+    """Return a compact page list with first/last and ``None`` ellipsis gaps."""
+    total = max(1, total)
+    current = max(1, min(current, total))
+    siblings = max(1, siblings)
+    if total <= 7:
+        return list(range(1, total + 1))
+    pages = {1, total}
+    pages.update(range(current - siblings, current + siblings + 1))
+    if current <= 3:
+        pages.update(range(1, 5))
+    if current >= total - 2:
+        pages.update(range(total - 3, total + 1))
+    pages = {n for n in pages if 1 <= n <= total}
+    ordered = sorted(pages)
+    for left, right in zip(ordered, ordered[1:]):
+        if right - left == 2:
+            pages.add(left + 1)
+    ordered = sorted(pages)
+    result: list[int | None] = []
+    previous = None
+    for n in ordered:
+        if previous is not None and n - previous > 1:
+            result.append(None)
+        result.append(n)
+        previous = n
+    return result
+
+
+templates.env.globals["pagination_items"] = pagination_items
+
+
 def public_store_filters():
     return (
         Store.is_public == True, Store.is_published == True,
@@ -1413,10 +1445,15 @@ def sitemap_xml(db: Session = Depends(get_db)):
 @app.get("/", response_class=HTMLResponse)
 def home(request: Request, db: Session = Depends(get_db)):
     products = db.scalars(
-        select(Product).join(Store).join(User, User.id == Store.owner_user_id).where(
-            *public_product_filters(), *public_store_filters(),
-        ).order_by(Product.created_at.desc()).limit(8)
-    ).all()
+        select(Product).join(Store).join(User, User.id == Store.owner_user_id)
+        .options(
+            joinedload(Product.images), joinedload(Product.store),
+            joinedload(Product.category),
+        )
+        .where(*public_product_filters(), *public_store_filters())
+        .order_by(Product.created_at.desc(), Product.id.desc())
+        .limit(8)
+    ).unique().all()
     return page(request, "public/home.html", products=products, seo=page_seo(
         title="شلف | ویترین آنلاین محصولات دست‌ساز و کاتالوگ فروشگاهی",
         description="شلف ویترین آنلاین ساده و حرفه‌ای برای فروشندگان است؛ محصولات، قیمت‌ها و راه‌های تماس را در یک لینک نمایش دهید و درخواست مشتری دریافت کنید.",
@@ -2741,7 +2778,11 @@ def catalog(
         query = query.where(Product.price_toman >= min_price_filter)
     if max_price_filter is not None:
         query = query.where(Product.price_toman <= max_price_filter)
-    total = db.scalar(select(func.count()).select_from(query.order_by(None).subquery())) or 0
+    total = db.scalar(
+        query.order_by(None).with_only_columns(
+            func.count(Product.id), maintain_column_froms=True
+        )
+    ) or 0
     pages = max(1, (total + PRODUCT_PAGE_SIZE - 1) // PRODUCT_PAGE_SIZE)
     page_num = max(1, min(page_num, pages))
     items = db.scalars(
@@ -3775,6 +3816,11 @@ def store_public(
     sort = sort if sort in PRODUCT_SORTS else "newest"
     min_price_filter = parse_optional_price(min_price)
     max_price_filter = parse_optional_price(max_price)
+    has_product_filters = bool(
+        q or category or availability or min_price_filter is not None
+        or max_price_filter is not None
+    )
+    active_filters = has_product_filters or sort != "newest"
     store_categories = db.scalars(
         select(Category).join(Product, Product.category_id == Category.id)
         .where(Product.store_id == store.id, *public_product_filters())
@@ -3804,7 +3850,14 @@ def store_public(
         query = query.where(Product.price_toman >= min_price_filter)
     if max_price_filter is not None:
         query = query.where(Product.price_toman <= max_price_filter)
-    total = db.scalar(select(func.count()).select_from(query.order_by(None).subquery())) or 0
+    if has_product_filters:
+        total = db.scalar(
+            query.order_by(None).with_only_columns(
+                func.count(Product.id), maintain_column_froms=True
+            )
+        ) or 0
+    else:
+        total = store_total
     pages = max(1, (total + PRODUCT_PAGE_SIZE - 1) // PRODUCT_PAGE_SIZE)
     page_num = max(1, min(page_num, pages))
     products = db.scalars(
@@ -3819,10 +3872,6 @@ def store_public(
             "sort": "" if sort == "newest" else sort,
         }.items() if value not in ("", None)
     })
-    active_filters = bool(
-        q or category or availability or min_price_filter is not None
-        or max_price_filter is not None or sort != "newest"
-    )
     category_name = next((c.name_fa for c in store_categories if c.slug == category), None)
     page_suffix = f" — صفحه {format_number(page_num)}" if page_num > 1 else ""
     if q:

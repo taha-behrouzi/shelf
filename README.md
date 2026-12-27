@@ -142,7 +142,7 @@ docker compose exec web alembic current
 docker compose exec web alembic upgrade head
 ```
 
-The migration history includes normalization and backfills for existing store slugs, SKU constraints, subscription uniqueness, store publishing, and product lifecycle state.
+The migration history includes normalization and backfills for existing store slugs, SKU constraints, subscription uniqueness, store publishing, and product lifecycle state, plus indexes for public storefront listing, filtering, and sorting.
 
 ## Tests
 

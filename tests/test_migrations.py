@@ -16,7 +16,7 @@ from sqlalchemy.exc import IntegrityError, OperationalError, ProgrammingError
 from app.config import settings
 
 ROOT = Path(__file__).resolve().parents[1]
-HEAD_REVISION = "0007_schema_defaults"
+HEAD_REVISION = "0008_storefront_indexes"
 APP_TABLES = {
     "users", "categories", "stores", "products", "product_images", "inquiries",
     "subscriptions", "auth_sessions", "audit_logs", "rate_limit_buckets",
@@ -31,6 +31,13 @@ DEFAULT_CHECKS = (
     ("subscription_requests", "created_at", "now()"),
     ("stores", "is_published", "false"),
     ("products", "status", "'draft'::character varying"),
+)
+STOREFRONT_INDEXES = (
+    "ix_products_public_created",
+    "ix_products_public_store_created",
+    "ix_products_public_category_created",
+    "ix_products_public_store_category_created",
+    "ix_products_public_price",
 )
 
 
@@ -433,6 +440,7 @@ def test_fresh_database_upgrade_check_and_downgrade_cycle():
             "ix_subscription_requests_store_id",
             "ix_subscription_requests_status_created",
             "ix_rate_limit_buckets_window_start",
+            *STOREFRONT_INDEXES,
         ):
             assert index_exists(engine, name), name
         assert not constraint_exists(engine, "products_price_toman_check")
@@ -440,6 +448,15 @@ def test_fresh_database_upgrade_check_and_downgrade_cycle():
         # Repeating upgrade head is a safe no-op.
         run_alembic(db_url, "upgrade", "head")
         assert current_revision(engine) == HEAD_REVISION
+
+        run_alembic(db_url, "downgrade", "0007_schema_defaults")
+        assert current_revision(engine) == "0007_schema_defaults"
+        for name in STOREFRONT_INDEXES:
+            assert not index_exists(engine, name), name
+        run_alembic(db_url, "upgrade", "head")
+        assert current_revision(engine) == HEAD_REVISION
+        for name in STOREFRONT_INDEXES:
+            assert index_exists(engine, name), name
 
         run_alembic(db_url, "downgrade", "base")
         assert current_revision(engine) is None
@@ -682,6 +699,8 @@ def test_existing_0006_database_upgrade_restores_defaults_and_drops_legacy_check
             assert column_default(engine, table, column) == expected, (table, column)
         assert not constraint_exists(engine, "products_price_toman_check")
         assert constraint_exists(engine, "ck_products_price_positive")
+        for name in STOREFRONT_INDEXES:
+            assert index_exists(engine, name), name
 
         assert {
             table: row_count(engine, table)
@@ -727,11 +746,15 @@ def test_existing_0006_database_upgrade_restores_defaults_and_drops_legacy_check
         assert row_count(engine, "subscription_requests") == 1
         assert row_count(engine, "rate_limit_buckets") == 1
         assert not constraint_exists(engine, "products_price_toman_check")
+        for name in STOREFRONT_INDEXES:
+            assert not index_exists(engine, name), name
 
         run_alembic(db_url, "upgrade", "head")
         assert current_revision(engine) == HEAD_REVISION
         assert_no_schema_drift(db_url)
         for table, column, expected in DEFAULT_CHECKS:
             assert column_default(engine, table, column) == expected, (table, column)
+        for name in STOREFRONT_INDEXES:
+            assert index_exists(engine, name), name
         assert row_count(engine, "subscription_requests") == 1
         assert row_count(engine, "rate_limit_buckets") == 1
