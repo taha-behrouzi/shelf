@@ -1,7 +1,11 @@
 .git
 .venv
 __pycache__
+**/__pycache__
+*.pyc
 .pytest_cache
+build
+*.egg-info
 .env
 media/*
 !media/.gitkeep
